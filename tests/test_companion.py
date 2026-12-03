@@ -5,6 +5,8 @@ import tempfile
 import threading
 import time
 import unittest
+import urllib.error
+import urllib.request
 from pathlib import Path
 from unittest import mock
 
@@ -75,6 +77,17 @@ class CompanionTest(unittest.TestCase):
             Client(url, token="guess").echo(all=True)
         with self.assertRaisesRegex(ModError, "wrong token"):
             Client(url).status()
+        plain_text = urllib.request.Request(f"{url}/v1/echo", data=b"{}", headers={
+            "Authorization": "Bearer secret", "Content-Type": "text/plain"})
+        with self.assertRaises(urllib.error.HTTPError) as refused:
+            urllib.request.urlopen(plain_text)
+        with refused.exception:
+            self.assertEqual(refused.exception.code, 415)
+        get_change = urllib.request.Request(f"{url}/v1/echo", headers={"Authorization": "Bearer secret"})
+        with self.assertRaises(urllib.error.HTTPError) as refused:
+            urllib.request.urlopen(get_change)
+        with refused.exception:
+            self.assertEqual(refused.exception.code, 405)
         with self.assertRaisesRegex(ValueError, "token"):
             make_server(self.bridge, "0.0.0.0", 0, token=None)
 

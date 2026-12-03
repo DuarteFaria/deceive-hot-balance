@@ -73,6 +73,27 @@ python -m pip install "git+https://github.com/DuarteFaria/deceive-hot-balance#su
 | `shuffle` | Everyone selected moves to another one's spot |
 | `clear id` or `clear all=true` | Ends changes early |
 
+**Map hop** (experimental)
+
+| Command | What it does |
+|---|---|
+| `snapshot` | What a hop would carry over |
+| `hop map=LEVEL` | Moves a running match to another map, e.g. `LVL_Silverreef`. One hop at a time |
+
+A hop saves the match, changes map, and rebuilds it there. Players' games reconnect by themselves, and you're playing again about 15 s after `hop`. What carries over:
+
+- **The phase,** up to an open vault, and the time left.
+- **Terminals done:** they're completed again on the new map's terminals.
+- **Each player's loadout:** agent, skin, wraps, weapon variant, gadgets, abilities and deck.
+- **What players picked up:** powerup modules, keycards, intel, ammo and charges.
+- **Health and revives.**
+- **Who is out.** Humans go down again, and as many bots as were out are taken out.
+
+Not carried over:
+
+- **Extraction:** a hop during extraction comes back as an open vault, without the package carrier or the car.
+- **Positions:** everyone spawns fresh on the new map.
+
 ## Limits
 
 - **Damage dealt can't go down for one player.** Their own game computes their damage, and the anti-cheat kicks a player whose damage is above the server's.

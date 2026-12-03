@@ -8,6 +8,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from .bridge import Bridge, ModError
 
 MAX_BODY = 64 * 1024
+# A browser sends GETs anywhere without asking, so only commands that change nothing answer to GET.
+READ_ONLY = {"status", "players", "effects", "weapons", "snapshot", "profiles"}
 
 
 def make_server(bridge: Bridge, host: str, port: int, token: str | None) -> ThreadingHTTPServer:
@@ -18,12 +20,19 @@ def make_server(bridge: Bridge, host: str, port: int, token: str | None) -> Thre
         timeout = 10
 
         def do_GET(self):
-            if self._authorized():
-                self._handle({})
+            if not self._authorized():
+                return
+            if self.path.removeprefix("/v1/") not in READ_ONLY:
+                return self._reply(405, {"ok": False, "error": "this command changes the match; use POST"})
+            self._handle({})
 
         def do_POST(self):
             if not self._authorized():
                 return
+            # Browsers send plain-text POSTs to any address without asking, so a web page could reach a
+            # tokenless local API; it can't send JSON without asking first.
+            if self.headers.get_content_type() != "application/json":
+                return self._reply(415, {"ok": False, "error": "send the arguments as application/json"})
             length = self.headers.get("Content-Length") or "0"
             if not length.isdigit() or int(length) > MAX_BODY:
                 return self._reply(413, {"ok": False, "error": f"body must be at most {MAX_BODY} bytes"})

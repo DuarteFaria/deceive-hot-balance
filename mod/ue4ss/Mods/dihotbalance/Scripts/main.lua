@@ -611,8 +611,8 @@ end
 -- The engine refuses a spot inside a wall or another character and nudges into nearby free space;
 -- a few spots around the target cover a crowded one. False when none fits.
 local TELEPORT_OFFSETS = { { 0, 0 }, { 120, 0 }, { -120, 0 }, { 0, 120 }, { 0, -120 } }
-local function teleport(actor, spot)
-    local rotation = actor:K2_GetActorRotation()
+local function teleport(actor, spot, rotation)
+    rotation = rotation or actor:K2_GetActorRotation()
     for _, offset in ipairs(TELEPORT_OFFSETS) do
         local destination = { X = spot.X + offset[1], Y = spot.Y + offset[2], Z = spot.Z }
         if actor:K2_TeleportTo(destination, { Pitch = rotation.Pitch, Yaw = rotation.Yaw, Roll = rotation.Roll }) then
@@ -694,6 +694,363 @@ function commands.shuffle(args)
     return result
 end
 
+-- Map hop -------------------------------------------------------------------------------------
+-- Saves the match, travels to another map (clients follow and log in again) and rebuilds the
+-- progress there: everyone back with their loadout, the match started, terminals replayed, the vault
+-- opened, the clock, and who is out. Extraction phases come back as an open vault.
+
+local PHASES = { [0] = "LOADING", "PREGAME", "POSING_SPY_INTRO", "VAULT_LOCKED", "VAULT_UNLOCKED",
+    "EXTRACTION_ARRIVING", "EXTRACTION_ARRIVED", "RESULT_SCREEN", "GAME_FINISHED" }
+local PHASE_INDEX = {}
+for index, name in pairs(PHASES) do PHASE_INDEX[name] = index end
+local VAULT_LOCKED, VAULT_UNLOCKED = 3, 4
+local pending_hop -- saved by `hop`, waiting for its destination map to load
+local hop -- the saved match being rebuilt on this map
+
+local function match_state() return FindFirstOf("DeceiveIncMatchGameState") end
+
+local function resources_component(spy)
+    return spy.object:GetComponentByClass(class("/Script/DeceiveInc.GameplayResourcesComponent"))
+end
+
+-- Everything a player can hold as a resource, zeros included: gadget charges, keycards, intel, ammo,
+-- powerup modules ("chips").
+local function resources_of(spy)
+    local resources, held = resources_component(spy), {}
+    if not resources:IsValid() then return held end
+    for resource = 1, 44 do
+        if resources:GetMaxAmount(resource) > 0 then
+            held[#held + 1] = { resource = resource, amount = resources:GetResourceAmount(resource) }
+        end
+    end
+    return held
+end
+
+-- A player's loadout picks (FPlayerAgentSelectionInfo). The intro spawns each agent from these, and
+-- after a hop players' games send the lobby's selection instead of their own.
+local SELECTION_IDS = { "AgentSkinId", "IntroPoseId", "WeaponVariant", "WeaponWrapId", "Gadget1", "Gadget1WrapId",
+    "Gadget2", "Gadget2WrapId", "ActiveVariant", "PassiveVariant" }
+
+local function read_id(id) return { type = id.PrimaryAssetType.Name:ToString(), name = id.PrimaryAssetName:ToString() } end
+
+local function write_id(id, saved)
+    id.PrimaryAssetType.Name = FName(saved.type)
+    id.PrimaryAssetName = FName(saved.name)
+end
+
+local function selection_of(state)
+    local selection = state.AgentSelection
+    local saved = { agent = read_id(selection.AgentId), empty_gadgets = selection.SelectionInfo.bEmptyGadgets,
+        deck = selection.SelectionInfo.EquippedDeck }
+    for _, field in ipairs(SELECTION_IDS) do saved[field] = read_id(selection.SelectionInfo[field]) end
+    return saved
+end
+
+local function restore_selection(state, saved)
+    local selection = state.AgentSelection
+    write_id(selection.AgentId, saved.agent)
+    for _, field in ipairs(SELECTION_IDS) do write_id(selection.SelectionInfo[field], saved[field]) end
+    selection.SelectionInfo.bEmptyGadgets = saved.empty_gadgets
+    selection.SelectionInfo.EquippedDeck = saved.deck
+end
+
+local function map_name(state) return name_of(state:GetOuter():GetOuter()) end
+
+-- What a hop has to rebuild on the next map.
+local function snapshot()
+    local state = match_state()
+    if not state:IsValid() then fail("no match running") end
+    local revive_class = class("/Script/DeceiveInc.ReviveSpyConditionComponent")
+    local players = {}
+    for _, spy in ipairs(spies()) do
+        local health = health_of(spy.object)
+        local revive = spy.object:GetComponentByClass(revive_class)
+        players[#players + 1] = {
+            name = spy.name, agent = spy.agent, bot = spy.bot, alive = not health.bIsDead,
+            health = health.Health, max_health = health.MaxHealth,
+            revives = revive:IsValid() and revive.CurrentReviveCount or 0,
+            resources = resources_of(spy),
+            selection = not spy.bot and spy.object.PlayerState:IsValid() and selection_of(spy.object.PlayerState) or nil,
+        }
+    end
+    local carrier = state.ObjectiveCarrier
+    return {
+        map = map_name(state),
+        phase = PHASES[state.GamePhase],
+        time_left = state:GetCurrentPhaseTimeLeftInSeconds(),
+        terminals = state:GetVaultTerminalUnlockedCount(),
+        terminals_needed = state:GetVaultTerminalUnlockedRequirementCount(),
+        carrier = carrier:IsValid() and carrier.PlayerState:IsValid() and carrier.PlayerState.PlayerNamePrivate:ToString() or nil,
+        players = players,
+    }
+end
+
+function commands.snapshot() return snapshot() end
+
+-- { map, seamless? }. Seamless travel is off unless asked for: untested in this game.
+function commands.hop(args)
+    local map = string_arg(args, "map") or fail("give a map, e.g. LVL_Silverreef")
+    if not map:match("^[%w_]+$") then fail("map must be a level name like LVL_Silverreef") end
+    if hop or (pending_hop and os.time() - pending_hop.saved_at < 60) then fail("a hop is already in progress") end
+    local saved = snapshot()
+    if PHASE_INDEX[saved.phase] < PHASE_INDEX.POSING_SPY_INTRO then fail("the match hasn't started; change map normally") end
+    if PHASE_INDEX[saved.phase] >= PHASE_INDEX.RESULT_SCREEN then fail("the match is already over") end
+    saved.destination, saved.saved_at = map, os.time()
+    pending_hop = saved
+    FindFirstOf("DeceiveIncGameModeBase").bUseSeamlessTravel = args.seamless == true
+    StaticFindObject("/Script/Engine.Default__KismetSystemLibrary"):ExecuteConsoleCommand(
+        match_state(), "servertravel " .. map, nil)
+    log("hop to " .. map .. " from " .. saved.phase)
+    return saved
+end
+
+-- On a new map: the pending hop is rebuilt if this is its destination, otherwise dropped (a failed
+-- travel, a match that ended normally). It lives only in memory, so a server restart drops it too.
+local function start_hop(state)
+    hop = nil
+    local saved = pending_hop
+    pending_hop = nil
+    if not saved then return end
+    if map_name(state):lower() ~= saved.destination:lower() or os.time() - saved.saved_at > 60 then
+        return log("dropped the hop to " .. saved.destination .. ": this map is " .. map_name(state))
+    end
+    hop = saved
+    hop.target = math.min(PHASE_INDEX[saved.phase], VAULT_UNLOCKED)
+    hop.stage, hop.started, hop.tried, hop.selected = "gather", os.time(), {}, {}
+    log("rebuilding the hop from " .. saved.map .. " (" .. saved.phase .. ")")
+end
+
+local function human_named(name)
+    for _, spy in ipairs(living({ all = true })) do
+        if not spy.bot and spy.name:lower() == name:lower() then return spy end
+    end
+end
+
+-- One terminal completion at a time. The game refuses an interaction unless the spy stands at the
+-- terminal and can see its screen, so a spy (a bot when possible) is placed in front of it, facing it;
+-- a human goes straight back. With the terminal's UseDelay off it disables at once instead of after its
+-- 15 s hack, so a completion that hasn't counted after 2 s was refused: it's retried from another
+-- distance, and after the last one the terminal is turned off and counted by hand.
+local STANCES = { 110, -110, 170, -170 } -- units in front of the screen; negative is behind, in case it faces the other way
+
+local function attempt_terminal(terminal, stance)
+    local group = living({ all = true })
+    local spy
+    for _, candidate in ipairs(group) do spy = spy or (candidate.bot and candidate or nil) end
+    spy = spy or group[1]
+    if not spy then return false end
+    terminal.UseDelay = false
+    local location, forward = location_of(terminal), terminal:GetActorForwardVector()
+    local side = stance > 0 and 1 or -1
+    local spot = { X = location.X + forward.X * stance, Y = location.Y + forward.Y * stance, Z = location.Z + 50 }
+    local facing = { Pitch = 0, Yaw = math.deg(math.atan(-forward.Y * side, -forward.X * side)), Roll = 0 }
+    local home = location_of(spy.object)
+    teleport(spy.object, spot, facing)
+    spy.object:ExternalServerCompleteInteraction(terminal:GetInteractableComponent())
+    if not spy.bot then teleport(spy.object, home) end
+    log("completing terminal " .. name_of(terminal) .. " with " .. spy.name .. " from " .. stance .. " units")
+    return true
+end
+
+local function replay_terminal(state, terminals, done)
+    local last = hop.last_try
+    if last and done == last.count then
+        if os.time() - last.at < 2 then return true end
+        if last.terminal:IsValid() and last.stance < #STANCES then
+            last.stance, last.at = last.stance + 1, os.time()
+            return attempt_terminal(last.terminal, STANCES[last.stance])
+        end
+        if last.terminal:IsValid() then
+            last.terminal["Turn Off Terminal"](last.terminal)
+            state:SetVaultTerminalUnlockedCount(done + 1)
+            log("terminal " .. name_of(last.terminal) .. " refused every try; turned off and counted by hand")
+        end
+        hop.last_try = nil
+        return true
+    end
+    hop.last_try = nil
+    -- A disable shows a 5 s announcement, and the game skips the announcement of a terminal disabled
+    -- meanwhile; players' games then never turn that terminal off or count it. So 6 s between them.
+    if os.time() < (hop.next_terminal_at or 0) then return true end
+    for _, terminal in ipairs(terminals) do
+        if terminal:IsValid() and not hop.tried[terminal:GetAddress()] then
+            hop.tried[terminal:GetAddress()] = true
+            hop.next_terminal_at = os.time() + 6
+            hop.last_try = { terminal = terminal, count = done, at = os.time(), stance = 1 }
+            return attempt_terminal(terminal, STANCES[1])
+        end
+    end
+    return false
+end
+
+-- Powerup modules (and their levels) raise other maximums when they're given, so they go back first
+-- and no maximum is copied over. Health comes back through the health component, not as a resource.
+local HEALTH_RESOURCE = 2
+local function is_module(resource) return (resource >= 25 and resource <= 30) or (resource >= 36 and resource <= 40) end
+
+local function restore_resources(spy, saved)
+    local resources = resources_component(spy)
+    if not resources:IsValid() then return end
+    local ordered = {}
+    for _, held in ipairs(saved.resources or {}) do
+        if held.resource ~= HEALTH_RESOURCE then table.insert(ordered, is_module(held.resource) and 1 or #ordered + 1, held) end
+    end
+    for _, held in ipairs(ordered) do
+        local now = resources:GetResourceAmount(held.resource)
+        if held.amount > now then resources:AddResource(held.resource, held.amount - now, false)
+        elseif held.amount < now then resources:RemoveResource(held.resource, now - held.amount) end
+    end
+end
+
+-- Real damage, so players' games see it.
+local function take_down(spy, damage)
+    StaticFindObject("/Script/Engine.Default__GameplayStatics"):ApplyDamage(spy.object, damage, nil, nil, nil)
+end
+
+local function restore_living()
+    local revive_class = class("/Script/DeceiveInc.ReviveSpyConditionComponent")
+    for _, saved in ipairs(hop.players) do
+        local spy = not saved.bot and human_named(saved.name)
+        if spy then
+            local health = health_of(spy.object)
+            local revive = spy.object:GetComponentByClass(revive_class)
+            if revive:IsValid() then revive.CurrentReviveCount = saved.revives end
+            restore_resources(spy, saved)
+            if saved.alive and saved.health < health.Health then take_down(spy, health.Health - saved.health) end
+        end
+    end
+end
+
+-- Last, since a take-down can end the match (last spy standing). The new map spawns its own bots, so
+-- as many bots as were out are taken out again, same names first.
+local function restore_deaths()
+    for _, saved in ipairs(hop.players) do
+        local spy = not saved.bot and not saved.alive and human_named(saved.name)
+        if spy then take_down(spy, health_of(spy.object).Health * 10 + 100) end
+    end
+    local bots = {}
+    for _, spy in ipairs(living({ all = true })) do
+        if spy.bot then bots[#bots + 1] = spy end
+    end
+    for _, saved in ipairs(hop.players) do
+        if saved.bot and not saved.alive and #bots > 0 then
+            local pick = 1
+            for index, bot in ipairs(bots) do
+                if bot.name:lower() == saved.name:lower() then pick = index end
+            end
+            local bot = table.remove(bots, pick)
+            take_down(bot, health_of(bot.object).Health * 10 + 100)
+            log("took out " .. bot.name .. " (" .. saved.name .. " was out)")
+        end
+    end
+end
+
+-- The mod never forces a phase change. UE4SS runs this tick from inside the game's own calls, sometimes
+-- in the middle of the engine sending actors to players; a phase change there destroys actors still on
+-- that list, and the server crashed reading one. A short phase timer lets the game change phase itself.
+local function end_phase_in(state, seconds)
+    if hop.timer_set_for ~= state.GamePhase then
+        state:SetCurrentPhaseTimeLeftInSeconds(seconds)
+        hop.timer_set_for = state.GamePhase
+    end
+end
+
+-- Moves the rebuild on from the tick.
+local function rebuild_hop()
+    local state = match_state()
+    if not state:IsValid() then return end
+    if os.time() - hop.started > 300 then
+        log("hop rebuild gave up at stage " .. hop.stage)
+        hop = nil
+        return
+    end
+    local phase = state.GamePhase
+    if hop.stage == "gather" then
+        -- Each human's saved loadout goes into their player state once they have a lobby agent (their
+        -- game has sent its own pick by then); the intro spawns agents from it.
+        local present = {}
+        for _, spy in ipairs(spies()) do
+            if not spy.bot then present[spy.name:lower()] = spy end
+        end
+        for _, saved in ipairs(hop.players) do
+            local spy = saved.selection and present[saved.name:lower()]
+            if spy and not hop.selected[saved.name:lower()] and spy.object.PlayerState:IsValid() then
+                restore_selection(spy.object.PlayerState, saved.selection)
+                hop.selected[saved.name:lower()] = true
+            end
+        end
+        if phase > PHASE_INDEX.PREGAME then
+            log(hop.timer_set_for and "match started " .. (os.time() - hop.started) .. " s after the map loaded"
+                or "the lobby started the match on its own; loadouts may not match")
+            hop.stage = "deploy"
+            return
+        end
+        -- Starting the match while any connected human has no lobby agent crashes the server (the lobby
+        -- exit writes to every player's agent), so it waits for each one's agent and loadout. Saved
+        -- players who never reconnect are waited for 90 s.
+        local with_agent, loadout_class = {}, class("/Script/DeceiveInc.ToolLoadoutComponent")
+        for _, spy in ipairs(spies()) do
+            local loadout = spy.object:GetComponentByClass(loadout_class)
+            if spy.object.PlayerState:IsValid() and loadout:IsValid() and loadout:IsLoadoutSpawnComplete() then
+                with_agent[spy.object.PlayerState:GetAddress()] = true
+            end
+        end
+        local connected, waiting = {}, false
+        each("DIPlayerState", function(player_state)
+            if not player_state:GetOwner():IsValid() then return end -- kept for a player who left
+            connected[player_state.PlayerNamePrivate:ToString():lower()] = true
+            if not player_state.bIsABot and not with_agent[player_state:GetAddress()] then waiting = true end
+        end)
+        local missing = {}
+        for _, saved in ipairs(hop.players) do
+            if not saved.bot and not connected[saved.name:lower()] then missing[#missing + 1] = saved.name end
+        end
+        hop.ready_since = not waiting and (hop.ready_since or os.time()) or nil
+        if hop.ready_since and os.time() - hop.ready_since >= 1 and (#missing == 0 or os.time() - hop.started > 90) then
+            if #missing > 0 and not hop.timer_set_for then log("hop starting without " .. table.concat(missing, ", ")) end
+            end_phase_in(state, 5)
+        end
+    elseif hop.stage == "deploy" then
+        -- The intro spawns the agents that are kept in its first seconds; the rest is a cinematic. Once
+        -- every human's agent is equipped and the bots are in (or 5 s passed), the intro is skipped.
+        if phase == PHASE_INDEX.POSING_SPY_INTRO and hop.target >= VAULT_LOCKED then
+            hop.intro_since = hop.intro_since or os.time()
+            local loadout_class = class("/Script/DeceiveInc.ToolLoadoutComponent")
+            local spawned, equipped = spies(), true
+            for _, spy in ipairs(spawned) do
+                local loadout = spy.object:GetComponentByClass(loadout_class)
+                if not spy.bot and not (loadout:IsValid() and loadout:IsLoadoutSpawnComplete()) then equipped = false end
+            end
+            local waited = os.time() - hop.intro_since
+            if equipped and waited >= 1 and (#spawned >= #hop.players or waited >= 5) then end_phase_in(state, 1) end
+        end
+        if phase >= VAULT_LOCKED or hop.target < VAULT_LOCKED then
+            restore_living()
+            log("players restored " .. (os.time() - hop.started) .. " s after the map loaded")
+            hop.stage = hop.target >= VAULT_LOCKED and "terminals" or "done"
+        end
+    elseif hop.stage == "terminals" then
+        -- The terminals spawn a moment after the phase starts.
+        local terminals = FindAllOf("BP_VaultUnlockTerminal_C") or {}
+        hop.terminals_since = hop.terminals_since or os.time()
+        if #terminals == 0 and os.time() - hop.terminals_since < 20 then return end
+        local done = state:GetVaultTerminalUnlockedCount()
+        if done < hop.terminals and phase == VAULT_LOCKED and replay_terminal(state, terminals, done) then return end
+        if done < hop.terminals then log("only " .. done .. " of " .. hop.terminals .. " terminals could be replayed") end
+        hop.stage = hop.target >= VAULT_UNLOCKED and "unlock" or "done"
+    elseif hop.stage == "unlock" then
+        if phase == VAULT_LOCKED then return end_phase_in(state, 1) end
+        hop.stage = "done"
+    elseif hop.stage == "done" then
+        -- The clock goes back once the replay is over, so a nearly spent phase can't run out during it.
+        if PHASES[phase] == hop.phase then state:SetCurrentPhaseTimeLeftInSeconds(math.floor(hop.time_left)) end
+        restore_deaths()
+        log("hop rebuilt " .. (os.time() - hop.started) .. " s after the map loaded: " .. PHASES[phase] .. ", "
+            .. state:GetVaultTerminalUnlockedCount() .. " terminal(s)")
+        hop = nil
+    end
+end
+
 function commands.clear(args)
     local id = args.id ~= nil and tostring(args.id) or nil
     if not id and args.all ~= true then fail("give an id or all=true") end
@@ -747,7 +1104,6 @@ local function handle(line)
     log(tostring(request.cmd) .. (ok and " -> ok" or " -> " .. tostring(result)))
 end
 
--- Effects end with the match: the next map loads the base profile and fresh spies.
 -- Effects end with the match. RegisterLoadMapPreHook never fires on this server, so a new game state
 -- marks the map change; the profile written back is reloaded once the new match exists.
 local game_state, restored = nil, false
@@ -765,6 +1121,7 @@ local function watch_map()
         end
         loaded = json.decode(read(ACTIVE) or '{"overrides": []}')
         log("new map; effects cleared")
+        if address then start_hop(state) end
     end
     if restored and address then
         restored = false
@@ -786,6 +1143,7 @@ local function tick()
     end
     if expired_balance then sync_profile() end
     expire_pending()
+    if hop then rebuild_hop() end
     if #effects > 0 or next(originals) or next(modifiers) then enforce_all() end
 end
 

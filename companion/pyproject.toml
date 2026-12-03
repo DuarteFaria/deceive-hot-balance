@@ -1,0 +1,16 @@
+[project]
+name = "dihotbalance"
+version = "0.1.0"
+description = "HTTP API, CLI and Python client for the DIHotBalance Deceive Inc. server mod"
+license = "MIT"
+requires-python = ">=3.10"
+
+[project.scripts]
+dihotbalance = "dihotbalance.cli:main"
+
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["dihotbalance"]

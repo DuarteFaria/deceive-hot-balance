@@ -1,0 +1,728 @@
+-- DIHotBalance: change balance values and per-player stats in the middle of a match.
+-- Tools append one JSON request per line to Data/commands.jsonl ({"rid", "cmd", "args"}) and read
+-- the reply with the same rid from Data/results.jsonl. The commands are documented in README.md.
+local root = debug.getinfo(1, "S").source:gsub("^@", ""):match("^(.*)[/\\][Ss]cripts[/\\]")
+package.path = root .. "/Scripts/?.lua;" .. package.path
+local json = require("json")
+local balance = require("balance")
+
+local function log(text) print("[DIHotBalance] " .. text .. "\n") end
+local function fail(message) error(message, 0) end
+
+local function read(path)
+    local file = io.open(path, "rb")
+    if not file then return nil end
+    local text = file:read("a")
+    file:close()
+    return (text:gsub("^\239\187\191", ""))
+end
+
+local function write(path, text, mode)
+    local file = assert(io.open(path, mode or "wb"))
+    file:write(text)
+    file:close()
+end
+
+-- Briefcase keeps each server's profile in its instance folder, next to ue4ss. A manual install
+-- uses DeceiveInc/CommunityBalanceProfile.json (the working directory is Win64).
+local instance = root:match("^(.*)[/\\][Uu][Ee]4[Ss][Ss][/\\][Mm]ods[/\\]")
+local ACTIVE = instance .. "/CommunityBalanceProfile.json"
+if not read(ACTIVE) then ACTIVE = "../../CommunityBalanceProfile.json" end
+local PROFILES = instance .. "/HotProfiles/"
+local CATALOG = "../../Community Balance Template/CommunityBalanceProfile.default.json"
+local DATA = root .. "/Data/"
+local COMMANDS, RESULTS, BACKUP = DATA .. "commands.jsonl", DATA .. "results.jsonl", DATA .. "base-profile.json"
+
+-- ADeceiveIncPlayerController::Server_RequestCommunityBalanceProfile_Implementation sends the
+-- profile once per controller and sets this native flag; clearing it allows another send.
+-- Re-check the offset after a game update.
+RegisterCustomProperty({
+    Name = "DIHB_ProfileSent",
+    Type = PropertyTypes.ByteProperty,
+    BelongsToClass = "/Script/DeceiveInc.DeceiveIncPlayerController",
+    OffsetInternal = 0x938,
+})
+
+local classes = {}
+local function class(path)
+    classes[path] = classes[path] or StaticFindObject(path)
+    return classes[path]
+end
+
+local function each(class_name, fn)
+    local count = 0
+    for _, object in ipairs(FindAllOf(class_name) or {}) do
+        if object:IsValid() then fn(object); count = count + 1 end
+    end
+    return count
+end
+
+local function name_of(object) return object:GetFName():ToString() end
+
+local function player_controlled(actor)
+    return actor:IsValid() and actor:IsA(class("/Script/Engine.Pawn")) and actor:IsPlayerControlled()
+end
+
+local function is_weapon(tool) return tool:IsA(class("/Script/DeceiveInc.ProjectileWeapon")) end
+
+local function health_of(actor) return actor:GetComponentByClass(class("/Script/DeceiveInc.HealthComponent")) end
+
+-- Players' games keep their own predicted clip, so they get a server reload; AI weapons fill directly.
+local function refill(weapon)
+    if player_controlled(weapon:GetOwner()) then weapon:ServerReload() else weapon:NetMulticast_FillUpMagazine() end
+end
+
+-- Live spies, with what a request can target them by.
+local function spies()
+    local list = {}
+    each("Spy", function(spy)
+        local state = spy.PlayerState
+        list[#list + 1] = {
+            object = spy,
+            address = spy:GetAddress(),
+            -- GetPlayerName() returns a temporary string UE4SS reads after it is freed.
+            name = state:IsValid() and state.PlayerNamePrivate:ToString() or name_of(spy),
+            agent = name_of(spy:GetClass()):match("^BPSpy_([^_]+)") or "",
+            bot = not spy:IsPlayerControlled(),
+        }
+    end)
+    return list
+end
+
+local function tools_by_owner()
+    local tools = {}
+    each("BaseSpyTool", function(tool)
+        local owner = tool:GetOwner()
+        if owner:IsValid() then
+            local address = owner:GetAddress()
+            tools[address] = tools[address] or {}
+            table.insert(tools[address], tool)
+        end
+    end)
+    return tools
+end
+
+local function selects(target, spy)
+    return target.all
+        or (target.player ~= nil and spy.name:lower() == target.player:lower())
+        or (target.agent ~= nil and spy.agent:lower() == target.agent:lower())
+end
+
+-- Drawing the weapon again makes the player's game re-read its stats; `between` runs while the
+-- weapon is put away. A player holding something else gets the new stats on their next draw.
+local WEAPON_SLOT = 0
+local function swap(pawn, between)
+    local loadout = pawn:GetComponentByClass(class("/Script/DeceiveInc.ToolLoadoutComponent"))
+    if not loadout:IsValid() or loadout:GetCurrentHandToolSlot() ~= WEAPON_SLOT then return false end
+    loadout:SelectHandToolFromSlot(loadout.SelectableSlotGadget1:IsValid() and 1 or 2, true, false)
+    ExecuteWithDelay(400, function()
+        ExecuteInGameThread(function()
+            between()
+            if loadout:IsValid() then loadout:SelectHandToolFromSlot(WEAPON_SLOT, true, false) end
+        end)
+    end)
+    return true
+end
+
+-- Profiles ------------------------------------------------------------------------------------
+
+local catalog = json.decode(assert(read(CATALOG), "missing " .. CATALOG))
+local base_text   -- the active profile as it was before the first timed change, while any is active
+local effects = {} -- active balance changes and player effects, in the order they were added
+local pending = {} -- controller address -> { swap, acked } until that player's game has applied the reload
+local pending_since -- when the reload players are applying started
+local reload_wanted = false -- a reload asked for while players were still applying the previous one
+local originals = {} -- "address:stat" -> { value = the game's own value, set = what we last wrote }
+local modifiers = {} -- health component address -> the damage modifier we added
+
+-- The game just reset this object's stats, so player effects rebase on the new values.
+local function forget(address)
+    local prefix = address .. ":"
+    for key in pairs(originals) do
+        if key:sub(1, #prefix) == prefix then originals[key] = nil end
+    end
+end
+
+local function refresh(tool)
+    tool:UpdateStatsFromBalancingTable()
+    forget(tool:GetAddress())
+end
+
+local leftover = read(BACKUP)
+if leftover then
+    write(ACTIVE, leftover)
+    os.remove(BACKUP)
+    log("restored the profile a previous run left changed")
+end
+local loaded = json.decode(read(ACTIVE) or '{"overrides": []}') -- what the game last loaded
+
+-- Spies read their max health on spawn and revive, so living spies get the new pool directly.
+local function apply_health(pool)
+    local revive_class = class("/Script/DeceiveInc.ReviveSpyConditionComponent")
+    each("Spy", function(spy)
+        local health = health_of(spy)
+        if not health:IsValid() or health.bIsDead then return end
+        local revive = spy:GetComponentByClass(revive_class)
+        local max = pool[math.min(revive:IsValid() and revive.CurrentReviveCount or 0, 3) + 1]
+        local ratio = health.Health / health.MaxHealth
+        health:SetMaxHealth(max)
+        health:SetHealth(max * ratio)
+        forget(health:GetAddress())
+    end)
+end
+
+-- Make the game re-read the active profile and push it to every player mid-match. One reload runs
+-- at a time: an acknowledgement doesn't say which reload it answers, and a weapon swap must not
+-- give the server stats the player's game doesn't have yet.
+local function reload()
+    if next(pending) then
+        reload_wanted = true
+        return
+    end
+    local profile = json.decode(read(ACTIVE))
+    local swap_weapons = balance.changes_weapons(loaded, profile)
+    loaded = profile
+    pending_since = os.time()
+    each("DIBalancingManagerSubsytem", function(subsystem) subsystem:HandleAssetLoadCompleted() end)
+    each("DeceiveIncPlayerController", function(controller)
+        controller.DIHB_ProfileSent = 0
+        controller:Server_RequestCommunityBalanceProfile()
+        pending[controller:GetAddress()] = { swap = swap_weapons }
+    end)
+    -- The anti-cheat kicks a player whose game reports more damage than the server's, so players'
+    -- weapons keep their old stats on the server until their game has redrawn them.
+    each("BaseSpyTool", function(tool)
+        if not (swap_weapons and is_weapon(tool) and player_controlled(tool:GetOwner())) then refresh(tool) end
+    end)
+    each("ProjectileWeapon", function(weapon)
+        if not player_controlled(weapon:GetOwner()) then weapon:NetMulticast_FillUpMagazine() end
+    end)
+    apply_health(balance.health_pool(catalog, profile))
+    log("reloaded " .. tostring(profile.profileName) .. (swap_weapons and " (weapon settings changed)" or ""))
+end
+
+-- Write the base profile plus every active balance change, then reload.
+local function sync_profile()
+    local requests = {}
+    for _, effect in ipairs(effects) do
+        if effect.kind == "balance" then requests[#requests + 1] = effect.request end
+    end
+    if #requests > 0 then
+        if not base_text then
+            base_text = read(ACTIVE)
+            write(BACKUP, base_text)
+        end
+        write(ACTIVE, json.encode(balance.layer(catalog, json.decode(base_text), requests)))
+    elseif base_text then
+        write(ACTIVE, base_text)
+        base_text = nil
+        os.remove(BACKUP)
+    end
+    reload()
+end
+
+local function reload_if_wanted()
+    if not next(pending) and reload_wanted then
+        reload_wanted = false
+        reload()
+    end
+end
+
+local function settle(key)
+    pending[key] = nil
+    reload_if_wanted()
+end
+
+-- Players who never acknowledge (left, still loading) stop holding up the next reload; the server
+-- catches their weapons up.
+local function expire_pending()
+    if not next(pending) or os.time() - pending_since < 10 then return end
+    pending = {}
+    each("ProjectileWeapon", function(weapon)
+        if player_controlled(weapon:GetOwner()) then refresh(weapon) end
+    end)
+    log("gave up waiting for players to apply the profile")
+    reload_if_wanted()
+end
+
+RegisterHook("/Script/DeceiveInc.DeceiveIncPlayerController:Server_AcknowledgeCommunityBalanceProfile",
+    function(context)
+        local controller = context:get()
+        local key = controller:GetAddress()
+        local request = pending[key]
+        if not request or request.acked then return end
+        request.acked = true
+        local pawn = controller.Pawn
+        if not pawn:IsValid() then return settle(key) end
+        -- A refill that reached the player's game before it applied the profile would use the old
+        -- magazine size, so players' weapons refill on this acknowledgement.
+        local weapons, tools = {}, tools_by_owner()
+        for _, owner in ipairs({ pawn, controller }) do
+            for _, tool in ipairs(tools[owner:GetAddress()] or {}) do
+                if is_weapon(tool) then weapons[#weapons + 1] = tool end
+            end
+        end
+        local function update()
+            for _, weapon in ipairs(weapons) do
+                if weapon:IsValid() then
+                    if request.swap then refresh(weapon) end
+                    refill(weapon)
+                end
+            end
+            settle(key)
+        end
+        if request.swap and swap(pawn, update) then
+            log("redrawing the weapon of " .. name_of(pawn))
+        else
+            update()
+        end
+    end)
+
+-- Player effects --------------------------------------------------------------------------------
+
+-- Native floats round what we write, and a magazine only takes whole rounds.
+local function differs(a, b) return math.abs(a - b) > 1e-4 * math.max(1, math.abs(b)) end
+
+-- What the active effects want this stat to be, starting from the game's value; nil if none apply.
+local function wanted(spy, stat, own)
+    local value, touched = own, false
+    for _, effect in ipairs(effects) do
+        if effect.stat == stat and selects(effect.target, spy) then
+            value = effect.value or value * effect.multiply
+            touched = true
+        end
+    end
+    return touched and value or nil
+end
+
+-- Keep one live property where the effects want it, and give the game's value back once none apply.
+-- The game resets these on respawn, revive and reload; a value we did not write marks that.
+local function enforce(key, spy, stat, get, set)
+    local record, current = originals[key], get()
+    if record and differs(current, record.set) then record = nil end
+    local own = record and record.value or current
+    local want = wanted(spy, stat, own)
+    if want == nil then
+        if record then set(own) end
+        originals[key] = nil
+        return
+    end
+    if differs(want, current) then set(want) end
+    originals[key] = { value = own, set = get() }
+end
+
+local function enforce_all()
+    local tools = tools_by_owner()
+    for _, spy in ipairs(spies()) do
+        local health = health_of(spy.object)
+        if health:IsValid() and not health.bIsDead then
+            local address = health:GetAddress()
+            enforce(address .. ":max_health", spy, "max_health", function() return health.MaxHealth end, function(max)
+                local ratio = health.Health / health.MaxHealth
+                health:SetMaxHealth(max)
+                health:SetHealth(max * ratio)
+            end)
+            local multiplier, modifier = wanted(spy, "damage_taken", 1), modifiers[address]
+            if multiplier and not modifier then
+                modifier = StaticConstructObject(class("/Script/DeceiveInc.DamageModifier"), health)
+                health:AddDamageModifier(spy.object, modifier)
+                modifiers[address] = modifier
+            end
+            if multiplier then
+                modifier.Multipliers = multiplier
+            elseif modifier then
+                health:RemoveDamageModifier(modifier)
+                modifiers[address] = nil
+            end
+        end
+        for _, tool in ipairs(tools[spy.address] or {}) do
+            local address = tool:GetAddress()
+            local cooldown = tool:GetToolCooldownComponent()
+            if cooldown:IsValid() then
+                enforce(address .. ":cooldown", spy, "cooldown",
+                    function() return cooldown.CooldownDuration end,
+                    function(value) cooldown.CooldownDuration = value end)
+            end
+            if is_weapon(tool) then
+                enforce(address .. ":magazine", spy, "magazine",
+                    function() return tool.MagazineSize end,
+                    function(value)
+                        local size = math.floor(value + 0.5)
+                        if size ~= tool.MagazineSize then
+                            tool.MagazineSize = size
+                            refill(tool)
+                        end
+                    end)
+                tool.DamageBehaviors:ForEach(function(index, element)
+                    local behavior = element:get()
+                    enforce(address .. ":damage:" .. index, spy, "damage_dealt",
+                        function() return behavior.Damage end,
+                        function(value) behavior.Damage = value end)
+                end)
+            end
+        end
+    end
+end
+
+-- Commands --------------------------------------------------------------------------------------
+
+local function string_arg(args, name)
+    local value = args[name]
+    if value ~= nil and type(value) ~= "string" then fail(name .. " must be a string") end
+    return value
+end
+
+local function number_arg(args, name, required)
+    local value = args[name]
+    if value == nil and not required then return nil end
+    if type(value) ~= "number" then fail(name .. " must be a number") end
+    return value
+end
+
+local function target_arg(args)
+    local target = { player = string_arg(args, "player"), agent = string_arg(args, "agent"), all = args.all == true }
+    if not (target.player or target.agent or target.all) then fail("give a player, an agent or all=true") end
+    local found = false
+    for _, spy in ipairs(spies()) do found = found or selects(target, spy) end
+    if target.player and not found then fail("no player named " .. target.player) end
+    return target
+end
+
+local next_id = 0
+local function add_effect(args, effect)
+    local id = args.id
+    if id == nil then
+        next_id = next_id + 1
+        id = "e" .. next_id
+    end
+    effect.id = tostring(id)
+    local duration = number_arg(args, "duration")
+    effect.expires = duration and os.time() + duration
+    local replaced
+    for index, existing in ipairs(effects) do
+        if existing.id == effect.id then replaced = table.remove(effects, index); break end
+    end
+    effects[#effects + 1] = effect
+    return effect, replaced
+end
+
+local commands = {}
+
+function commands.status()
+    local state = FindFirstOf("DeceiveIncGameStateBase")
+    return {
+        map = state:IsValid() and name_of(state:GetOuter():GetOuter()) or nil,
+        ruleset = state:IsValid() and state.CurrentRuleset or nil,
+        time_left = state:IsValid() and state:GetCurrentPhaseTimeLeftInSeconds() or nil,
+        profile = loaded.profileName,
+        profile_path = ACTIVE,
+        effects = #effects,
+    }
+end
+
+function commands.players(args)
+    local tools = args.detail and tools_by_owner()
+    local revive_class = class("/Script/DeceiveInc.ReviveSpyConditionComponent")
+    local list = {}
+    for _, spy in ipairs(spies()) do
+        local health = health_of(spy.object)
+        local revive = spy.object:GetComponentByClass(revive_class)
+        local entry = {
+            name = spy.name, agent = spy.agent, bot = spy.bot,
+            alive = not health.bIsDead, health = health.Health, max_health = health.MaxHealth,
+            revives = revive:IsValid() and revive.CurrentReviveCount or 0,
+            effects = {},
+        }
+        for _, effect in ipairs(effects) do
+            if effect.target and selects(effect.target, spy) then table.insert(entry.effects, effect.id) end
+        end
+        if tools then
+            entry.tools = {}
+            for _, tool in ipairs(tools[spy.address] or {}) do
+                local info = { class = name_of(tool:GetClass()) }
+                local cooldown = tool:GetToolCooldownComponent()
+                if cooldown:IsValid() then info.cooldown = cooldown.CooldownDuration end
+                if is_weapon(tool) then
+                    info.magazine = tool.MagazineSize
+                    info.clip = tool:GetBulletsInCurrentMagazine()
+                    info.damage = {}
+                    tool.DamageBehaviors:ForEach(function(_, element)
+                        local behavior = element:get()
+                        info.damage[behavior.BehaviorName:ToString()] = behavior.Damage
+                    end)
+                end
+                table.insert(entry.tools, info)
+            end
+        end
+        list[#list + 1] = entry
+    end
+    return list
+end
+
+-- Every spy weapon (and ownerless weapon) on the server, to check what a weapon swap left behind.
+function commands.weapons()
+    local spy_class = class("/Script/DeceiveInc.Spy")
+    local list = {}
+    each("ProjectileWeapon", function(weapon)
+        local owner = weapon:GetOwner()
+        if owner:IsValid() and not owner:IsA(spy_class) then return end
+        list[#list + 1] = {
+            class = name_of(weapon:GetClass()),
+            owner = owner:IsValid() and name_of(owner) or nil,
+            clip = weapon:GetBulletsInCurrentMagazine(),
+            magazine = weapon.MagazineSize,
+        }
+    end)
+    return list
+end
+
+function commands.effects()
+    local list = {}
+    for _, effect in ipairs(effects) do
+        list[#list + 1] = {
+            id = effect.id, kind = effect.kind, request = effect.request, target = effect.target,
+            stat = effect.stat, value = effect.value, multiply = effect.multiply,
+            seconds_left = effect.expires and effect.expires - os.time(),
+        }
+    end
+    return list
+end
+
+-- A balance-profile change: { agent?, table?, row?, field? (globs), value | multiply | add, duration?, id? }
+function commands.balance(args)
+    if not read(ACTIVE) then fail("this server has no community balance profile at " .. ACTIVE) end
+    local request = {
+        agent = string_arg(args, "agent"), table = string_arg(args, "table"),
+        row = string_arg(args, "row"), field = string_arg(args, "field"),
+        value = number_arg(args, "value"), multiply = number_arg(args, "multiply"), add = number_arg(args, "add"),
+    }
+    local given = (request.value and 1 or 0) + (request.multiply and 1 or 0) + (request.add and 1 or 0)
+    if given ~= 1 then fail("give exactly one of value, multiply or add") end
+    local changes = balance.resolve(catalog, loaded, request)
+    if #changes == 0 then fail("no numeric balance setting matches") end
+    local effect = add_effect(args, { kind = "balance", request = request })
+    sync_profile()
+    local values = balance.values(json.decode(read(ACTIVE))) -- the game may still be finishing the last reload
+    for _, change in ipairs(changes) do change.value = values[balance.key(change)] end
+    return { id = effect.id, changes = changes }
+end
+
+-- A per-player stat change: { player | agent | all, stat, value | multiply, duration?, id? }
+local PLAYER_STATS = { max_health = true, magazine = true, cooldown = false, damage_dealt = false, damage_taken = false } -- true: also takes a value
+
+function commands.effect(args)
+    local target = target_arg(args)
+    local stat = string_arg(args, "stat")
+    if PLAYER_STATS[stat] == nil then fail("stat must be one of max_health, magazine, cooldown, damage_dealt, damage_taken") end
+    local value, multiply = number_arg(args, "value"), number_arg(args, "multiply")
+    if (value == nil) == (multiply == nil) then fail("give value or multiply") end
+    if value and not PLAYER_STATS[stat] then fail(stat .. " takes multiply") end
+    -- A player's own game computes their shot damage, and the anti-cheat kicks them when it is
+    -- above the server's. Lowering damage taken is untested for the same reason.
+    if stat == "damage_dealt" and multiply < 1 then fail("damage_dealt can only go up; a lower value gets the player kicked") end
+    if stat == "damage_taken" and multiply < 1 then fail("damage_taken can only go up; raise max_health to make a player tougher") end
+    local effect, replaced = add_effect(args, { kind = "effect", target = target, stat = stat, value = value, multiply = multiply })
+    if replaced and replaced.kind == "balance" then sync_profile() end
+    return { id = effect.id }
+end
+
+local RESOURCES = {
+    Ammo = 1, Health = 2, Intel = 3, Keycard_Green = 4, Keycard_Blue = 5, Keycard_Purple = 6, Keycard_Orange = 7,
+    Mission_Objective = 8, Charge_BouncingMat = 9, Charge_UmbrellaShield = 10, Charge_Turret = 11,
+    Charge_Scrambler = 12, Charge_HackTrap = 13, Charge_Drone = 14, Charge_DroneDart = 15, Charge_GooPod = 16,
+    Charge_Tripwire = 17, Charge_SpyGlass = 18, Charge_OcclusionGadget = 19, Charge_SoundMachine = 20,
+    Charge_NPCBug = 21, Charge_Active = 22, Charge_HealthConsumable = 23, Charge_OverchargedNavmode = 24,
+}
+
+local actions = {}
+
+function actions.heal(spy, _, args)
+    local health = health_of(spy.object)
+    if health.bIsDead then return end
+    if args.amount then health:Heal(args.amount) else health:FullHeal() end
+end
+
+-- Real damage: SetHealth changes only the server's value, while players' games show the replicated
+-- HealthInfo that the damage path updates.
+function actions.hurt(spy, _, args)
+    local health = health_of(spy.object)
+    if health.bIsDead then return end
+    local statics = StaticFindObject("/Script/Engine.Default__GameplayStatics")
+    statics:ApplyDamage(spy.object, math.min(args.amount, health.Health - 1), nil, nil, nil)
+    return { health = health.Health }
+end
+
+function actions.refill(_, tools)
+    for _, tool in ipairs(tools) do
+        if is_weapon(tool) then refill(tool) end
+    end
+end
+
+function actions.reset_cooldowns(_, tools)
+    for _, tool in ipairs(tools) do
+        local cooldown = tool:GetToolCooldownComponent()
+        if cooldown:IsValid() then cooldown:CancelCooldownMulticast() end
+    end
+end
+
+-- Resources stop at their maximum (one turret, for example), so the maximum grows to make room.
+function actions.give(spy, _, args)
+    local resources = spy.object:GetComponentByClass(class("/Script/DeceiveInc.GameplayResourcesComponent"))
+    local resource, amount = RESOURCES[args.resource], math.floor(args.amount)
+    local before, max = resources:GetResourceAmount(resource), resources:GetMaxAmount(resource)
+    if before + amount > max then resources:AddMaxAmountPowerup(resource, before + amount - max, 0) end
+    resources:AddResource(resource, amount, false)
+    return { before = before, after = resources:GetResourceAmount(resource), max = resources:GetMaxAmount(resource) }
+end
+
+function actions.swap(spy) swap(spy.object, function() end) end
+
+-- An instant change: { action, player | agent | all, amount?, resource? } or { action = "add_time", seconds }
+function commands.action(args)
+    local action = string_arg(args, "action")
+    if action == "add_time" then
+        local seconds = math.floor(number_arg(args, "seconds", true))
+        FindFirstOf("DeceiveIncGameStateBase"):AddTimeToPhase(seconds)
+        return { seconds = seconds }
+    end
+    local handler = actions[action] or fail("action must be one of heal, hurt, refill, reset_cooldowns, give, swap, add_time")
+    number_arg(args, "amount", action == "hurt" or action == "give")
+    if action == "give" and not RESOURCES[args.resource] then fail("unknown resource " .. tostring(args.resource)) end
+    local target = target_arg(args)
+    local tools, results = tools_by_owner(), {}
+    for _, spy in ipairs(spies()) do
+        if selects(target, spy) then
+            results[#results + 1] = { player = spy.name, result = handler(spy, tools[spy.address] or {}, args) }
+        end
+    end
+    return { players = results }
+end
+
+function commands.clear(args)
+    local id = args.id ~= nil and tostring(args.id) or nil
+    if not id and args.all ~= true then fail("give an id or all=true") end
+    local kept, removed, balance_removed = {}, 0, false
+    for _, effect in ipairs(effects) do
+        if args.all == true or effect.id == id then
+            removed = removed + 1
+            balance_removed = balance_removed or effect.kind == "balance"
+        else
+            kept[#kept + 1] = effect
+        end
+    end
+    if removed == 0 then fail("no effect " .. id) end
+    effects = kept
+    if balance_removed then sync_profile() end
+    return { removed = removed }
+end
+
+-- Switch to HotProfiles/NAME.json for good; active balance changes stay layered on top of it.
+function commands.apply(args)
+    local name = string_arg(args, "profile")
+    if not name or name:find("[/\\]") or name:find("..", 1, true) then fail("profile must be a file name from HotProfiles") end
+    local text = read(PROFILES .. name .. ".json") or fail("no profile " .. name .. " in " .. PROFILES)
+    local profile = json.decode(text)
+    if not balance.valid(profile) then fail(name .. " is not a balance profile (table, row, field and value on every override)") end
+    if base_text then
+        base_text = text
+        write(BACKUP, text)
+        sync_profile()
+    else
+        write(ACTIVE, text)
+        reload()
+    end
+    return { profile = profile.profileName }
+end
+
+function commands.reload()
+    reload()
+    return {}
+end
+
+-- Plumbing --------------------------------------------------------------------------------------
+
+local function handle(line)
+    local decoded, request = pcall(json.decode, line)
+    if not decoded or type(request) ~= "table" then return log("ignored a malformed request") end
+    local command = commands[request.cmd]
+    local ok, result = false, "unknown command " .. tostring(request.cmd)
+    if command then ok, result = pcall(command, type(request.args) == "table" and request.args or {}) end
+    write(RESULTS, json.encode({ rid = request.rid, ok = ok, result = ok and result or nil, error = not ok and tostring(result) or nil }) .. "\n", "ab")
+    log(tostring(request.cmd) .. (ok and " -> ok" or " -> " .. tostring(result)))
+end
+
+-- Effects end with the match: the next map loads the base profile and fresh spies.
+-- Effects end with the match. RegisterLoadMapPreHook never fires on this server, so a new game state
+-- marks the map change; the profile written back is reloaded once the new match exists.
+local game_state, restored = nil, false
+local function watch_map()
+    local state = FindFirstOf("DeceiveIncGameStateBase")
+    local address = state:IsValid() and state:GetAddress() or nil
+    if address ~= game_state then
+        game_state = address
+        effects, originals, modifiers, pending, reload_wanted = {}, {}, {}, {}, false
+        if base_text then
+            write(ACTIVE, base_text)
+            base_text = nil
+            os.remove(BACKUP)
+            restored = true
+        end
+        loaded = json.decode(read(ACTIVE) or '{"overrides": []}')
+        log("new map; effects cleared")
+    end
+    if restored and address then
+        restored = false
+        reload()
+    end
+end
+
+local last_error
+local function tick()
+    watch_map()
+    local now, expired_balance = os.time(), false
+    for index = #effects, 1, -1 do
+        local effect = effects[index]
+        if effect.expires and effect.expires <= now then
+            table.remove(effects, index)
+            expired_balance = expired_balance or effect.kind == "balance"
+            log("effect " .. effect.id .. " expired")
+        end
+    end
+    if expired_balance then sync_profile() end
+    expire_pending()
+    if #effects > 0 or next(originals) or next(modifiers) then enforce_all() end
+end
+
+LoopAsync(500, function()
+    ExecuteInGameThread(function()
+        local ok, err = pcall(tick)
+        if not ok and err ~= last_error then log("tick failed: " .. tostring(err)) end
+        last_error = not ok and err or nil
+    end)
+    return false
+end)
+
+-- Requests written while the mod was not running are stale.
+write(COMMANDS, "")
+write(RESULTS, "")
+local offset = 0
+LoopAsync(100, function()
+    local file = io.open(COMMANDS, "rb")
+    if not file then return false end
+    local size = file:seek("end")
+    if size < offset then offset = 0 end
+    if size > offset then
+        file:seek("set", offset)
+        local complete = file:read(size - offset):match("^.*\n")
+        if complete then
+            offset = offset + #complete
+            for line in complete:gmatch("[^\r\n]+") do
+                ExecuteInGameThread(function() handle(line) end)
+            end
+        end
+    end
+    file:close()
+    return false
+end)
+
+log("ready; profile " .. ACTIVE)

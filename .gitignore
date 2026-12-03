@@ -1,3 +1,4 @@
 dist/
 __pycache__/
 *.egg-info/
+mod/ue4ss/Mods/dihotbalance/dlls/

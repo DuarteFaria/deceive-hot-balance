@@ -86,4 +86,10 @@ python scripts/package.py 0.1.0 --repo DuarteFaria/deceive-hot-balance          
 python scripts/package.py 0.1.0 --repo DuarteFaria/deceive-hot-balance --install <server folder>
 ```
 
-Pushing a `v*` tag runs the tests and publishes the zip and `catalog.json` as a GitHub release.
+Briefcase only installs packages that contain a UE4SS C++ mod, so the package also ships `dlls/main.dll`, built from the empty `native/main.c`. UE4SS logs that it exports no `start_mod` and runs the Lua mod as usual. Build it before packaging, from a Visual Studio developer prompt:
+
+```bat
+cl /nologo /LD /O2 native\main.c /Fe:mod\ue4ss\Mods\dihotbalance\dlls\main.dll /link /NOIMPLIB /NOEXP
+```
+
+Pushing a `v*` tag runs the tests, builds the DLL and publishes the zip and `catalog.json` as a GitHub release.

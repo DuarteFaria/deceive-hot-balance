@@ -1,98 +1,106 @@
-# DIHotBalance
+# Hot Balance
 
-Change a Deceive Inc. dedicated server's balance in the middle of a match, without a restart:
+Change a Deceive Inc. dedicated server mid-match, with no restart: balance values, per-player stats, instant actions and teleports. Drive it from a command line, an HTTP API or Python, e.g. from a stream donation bot.
 
-- **Balance changes:** any numeric setting of the community balance profile, for one agent or for everyone, optionally for a set time.
-- **Player effects:** max health, damage taken, damage dealt, cooldowns and magazine size for one player, one agent or everyone, optionally timed.
-- **Instant actions:** heal, hurt, refill ammo, reset cooldowns, give gadget charges or keycards, add match time.
+## Install
 
-A small companion exposes all of it as an HTTP API, a CLI and a Python client, so a bot or a stream donation handler can drive it.
-
-## Install the mod
-
-**With Briefcase:** in Briefcase Settings, add this marketplace source:
+**Briefcase:** add this marketplace source in Settings, stop the server, then install **Hot Balance** from **Mods → Available Mods**.
 
 ```text
 https://github.com/DuarteFaria/deceive-hot-balance/releases/latest/download/catalog.json
 ```
 
-Then stop the server, open its **Mods → Available Mods** tab and install **Hot Balance**.
+**By hand:** extract the release zip next to the server's `ue4ss` folder and add `dihotbalance : 1` to `ue4ss/Mods/mods.txt`.
 
-**By hand:** extract `DIHotBalance-windows-x64-<version>.zip` from the latest release into the folder that holds the server's `ue4ss` folder, and add `dihotbalance : 1` to `ue4ss/Mods/mods.txt`.
+The server needs a community balance profile; Briefcase always creates one. Profiles for `apply` go in a `HotProfiles` folder next to `CommunityBalanceProfile.json`.
 
-The server needs a community balance profile (Briefcase always sets one up). Profiles for `apply` go in a `HotProfiles` folder next to the active `CommunityBalanceProfile.json`.
+## Use
 
-## Run the companion
-
-```powershell
-pip install "git+https://github.com/DuarteFaria/deceive-hot-balance#subdirectory=companion"
-dihotbalance serve                      # http://127.0.0.1:8787/v1/
-dihotbalance serve --host 0.0.0.0 --token <secret>   # reachable from other machines
-```
-
-The API is plain HTTP, so the token travels unencrypted: keep it on `127.0.0.1` and run your bot on the server machine, or put a TLS tunnel or reverse proxy in front of it. It finds the Briefcase server that has the mod; pass `--server <server id or folder>` when there are several. Without `serve`, the CLI talks to the mod directly:
+Install the companion on the server machine:
 
 ```powershell
-dihotbalance players
-dihotbalance effect player=SomePlayer stat=max_health value=200 duration=60
+python -m pip install "git+https://github.com/DuarteFaria/deceive-hot-balance#subdirectory=companion"
 ```
 
-From Python (see [examples/donation_bot.py](examples/donation_bot.py)):
+| How | Example |
+|---|---|
+| CLI | `python -m dihotbalance effect player=SomePlayer stat=max_health value=200 duration=60` |
+| HTTP | `python -m dihotbalance serve`, then `POST http://127.0.0.1:8787/v1/<command>` with the arguments as JSON |
+| Python | `Client("http://127.0.0.1:8787").balance(agent="Ace", field="*.Damage", multiply=0.8, duration=180)` |
 
-```python
-from dihotbalance import Client
-
-client = Client("http://127.0.0.1:8787", token="<secret>")
-client.balance(agent="Ace", field="*.Damage", multiply=0.8, duration=180)
-```
-
-Over HTTP, `POST /v1/<command>` with the arguments as a JSON object (`GET` works for commands without arguments). Replies are `{"ok": true, "result": ...}` or `{"ok": false, "error": "..."}`.
+- The companion finds the Briefcase server that has the mod. If there are several, pass `--server <id or folder>`.
+- Replies are `{"ok": true, "result": ...}` or `{"ok": false, "error": "..."}`.
+- `serve --host 0.0.0.0 --token <secret>` opens the API to other machines. It is plain HTTP, so keep it on `127.0.0.1` or put a TLS proxy in front.
+- [examples/donation_bot.py](examples/donation_bot.py) maps donation amounts to effects.
 
 ## Commands
 
-Targets: `player` (name, or the `id` from `players` when bots share a name), `agent` (e.g. `Ace`) or `all: true`. Bots count as players. Timed changes take `duration` (seconds). Giving an `id` replaces the earlier change with the same id. Everything ends when the map changes.
+**Targets:** `player` (a name, or the `id` from `players`, since bots share names), `agent` (e.g. `Ace`) or `all=true`. Bots count as players.
+**Timed changes:** add `duration` (seconds). An `id` replaces an earlier change with the same id. Every change ends when the map changes.
 
-| Command | Arguments | What it does |
-|---|---|---|
-| `status` | | Map, ruleset, time left, active profile, number of effects |
-| `players` | `detail?` | Each spy: name, agent, bot, health, revives, effect ids; `detail: true` adds weapon and cooldown values |
-| `effects` | | Active changes and the seconds they have left |
-| `balance` | `agent?`, `table?`, `row?`, `field?`, one of `value` / `multiply` / `add`, `duration?`, `id?` | Changes every numeric profile setting that matches. `table`, `row` and `field` are globs (`*` matches anything) over the names in `Community Balance Template/CommunityBalanceProfile.default.json`. Values stay inside the game's allowed ranges. |
-| `effect` | target, `stat`, `value` or `multiply`, `duration?`, `id?` | Per-player stat: `max_health`, `magazine` (value or multiply), `cooldown`, `damage_dealt` (multiply ≥ 1), `damage_taken` (multiply ≥ 1) |
-| `action` | `action`, target, `amount?`, `resource?` | `heal` (full without `amount`), `hurt` (never below 1 health), `refill`, `reset_cooldowns`, `give` (`resource` such as `Charge_Turret`, `Ammo`, `Keycard_Blue`, and `amount`), `swap` |
-| `weapons` | | Every spy weapon on the server, with owner, clip and magazine |
-| `action` | `action: "add_time"`, `seconds` | Adds time to the current match phase |
-| `teleport` | target, `to` (a player name or id) or `x`, `y`, `z` | Moves living players next to another player or to coordinates (`players` lists everyone's position). Blocked spots are nudged; `moved: false` when none fits. |
-| `swap_places` | `player`, `with` | Two living players trade positions |
-| `shuffle` | target (usually `all: true`) | Every selected living player moves to where another of them stood; nobody stays put |
-| `clear` | `id` or `all: true` | Ends changes early |
-| `apply` | `profile` | Switches the server to `HotProfiles/<profile>.json` for good |
-| `reload` | | Re-reads the active profile file |
-| `profiles` | | Profile names `apply` accepts (companion only) |
+**Info**
+
+| Command | What it does |
+|---|---|
+| `status` | Map, ruleset, time left, active profile |
+| `players` | Every spy: id, name, agent, bot, health, revives, position, effects. Add `detail=true` for weapon and cooldown values |
+| `effects` | Active changes and their seconds left |
+| `weapons` | Every spy weapon with its owner, clip and magazine |
+| `profiles` | Profiles `apply` accepts |
+
+**Balance** (every player of that agent)
+
+| Command | What it does |
+|---|---|
+| `balance agent? table? row? field? value\|multiply\|add` | Changes every numeric profile setting that matches. `table`, `row` and `field` are `*` globs over `CommunityBalanceProfile.default.json`, clamped to the game's allowed ranges |
+| `apply profile=NAME` | Switches to `HotProfiles/NAME.json` for good |
+| `reload` | Re-reads the active profile file |
+
+**Players**
+
+| Command | What it does |
+|---|---|
+| `effect stat=max_health\|magazine value\|multiply` | Sets or scales the stat |
+| `effect stat=cooldown multiply` | Scales gadget and ability cooldowns |
+| `effect stat=damage_dealt\|damage_taken multiply` | Scales damage, upward only (≥ 1) |
+| `action action=heal amount?` | Heals; a full heal without `amount` |
+| `action action=hurt amount` | Real damage, never below 1 health |
+| `action action=refill` / `reset_cooldowns` | Fills the clip or makes gadgets ready |
+| `action action=give resource amount` | Adds charges, e.g. `Charge_Turret`, `Ammo`, `Keycard_Blue`; raises the maximum when full |
+| `action action=add_time seconds` | Adds time to the match phase (no target) |
+| `teleport to=PLAYER` or `teleport x y z` | Moves players next to someone or to coordinates |
+| `swap_places player with` | Two players trade positions |
+| `shuffle` | Everyone selected moves to another one's spot |
+| `clear id` or `clear all=true` | Ends changes early |
+
+## Limits
+
+- **Damage dealt can't go down for one player.** Their own game computes their damage, and the anti-cheat kicks a player whose damage is above the server's.
+- **Weapon changes in the profile swap players to a gadget and back.** That's how their game picks up the new stats, so the swap briefly interrupts a fight.
+- **Only one turret can be out at a time,** however many charges a player has.
+- **Weapons and agents can't be swapped mid-match.** Players' games wire their HUD and passive to the weapon only at spawn.
+- **Teleport is untested mid-action** (hacking, climbing, carrying the package).
 
 ## How it works
 
-`balance` rewrites the active profile file, makes the game reload it and pushes it to every player. Players' games keep their weapon's stats until they draw it again, so when a weapon setting changes the mod swaps each player to a gadget and back. Otherwise their game would report its old damage, and the anti-cheat kicks a player whose reported damage is above the server's. The original profile is kept in `Data/base-profile.json` while changes are active and restored when they end, at the end of the match, or on the next start after a crash.
-
-Player effects change that player's live objects on the server and keep them there through respawns and revives. Damage dealt can only go up: the player's game still computes its own damage, and a lower server value would get them kicked.
-
-The mod and the companion talk through `Data/commands.jsonl` and `Data/results.jsonl` in the mod folder.
-
-After a game update, check that `0x938` in `main.lua` is still the profile-sent flag of `ADeceiveIncPlayerController`.
+- `balance` rewrites the active profile, makes the game reload it and pushes it to every player. While changes are active the original is kept in `Data/base-profile.json`, and it's restored when they end, on map change, or after a crash.
+- Player effects edit that player's objects on the server and keep them in place through respawns and revives.
+- The mod and the companion talk through `Data/commands.jsonl` and `Data/results.jsonl` in the mod folder.
+- After a game update, check that offset `0x938` in `main.lua` is still `ADeceiveIncPlayerController`'s profile-sent flag.
 
 ## Develop
 
 ```powershell
 pip install lupa
-python -m unittest discover -s tests
-python scripts/package.py 0.1.0 --repo DuarteFaria/deceive-hot-balance            # dist/ zip + catalog.json
-python scripts/package.py 0.1.0 --repo DuarteFaria/deceive-hot-balance --install <server folder>
+python -m unittest discover -s tests                                  # unit tests
+python scripts/package.py 0.1.2 --repo DuarteFaria/deceive-hot-balance --install <server folder>
+powershell -File scripts\live-test.ps1 -Player <name> [-Only 2,9]       # guided in-match test
 ```
 
-Briefcase only installs packages that contain a UE4SS C++ mod, so the package also ships `dlls/main.dll`, built from the empty `native/main.c`. UE4SS logs that it exports no `start_mod` and runs the Lua mod as usual. Build it before packaging, from a Visual Studio developer prompt:
+Briefcase only installs packages with a UE4SS C++ mod, so the package ships an empty `dlls/main.dll`, built from `native/main.c`. UE4SS logs that it has no `start_mod` and runs the Lua mod as usual. Build it from a Visual Studio developer prompt:
 
 ```bat
 cl /nologo /LD /O2 native\main.c /Fe:mod\ue4ss\Mods\dihotbalance\dlls\main.dll /link /NOIMPLIB /NOEXP
 ```
 
-Pushing a `v*` tag runs the tests, builds the DLL and publishes the zip and `catalog.json` as a GitHub release.
+Pushing a `v*` tag runs the tests, builds the DLL and publishes the release.

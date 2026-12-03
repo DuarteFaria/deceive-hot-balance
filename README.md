@@ -50,7 +50,7 @@ Over HTTP, `POST /v1/<command>` with the arguments as a JSON object (`GET` works
 
 ## Commands
 
-Targets: `player` (name), `agent` (e.g. `Ace`) or `all: true`. Bots count as players. Timed changes take `duration` (seconds). Giving an `id` replaces the earlier change with the same id. Everything ends when the map changes.
+Targets: `player` (name, or the `id` from `players` when bots share a name), `agent` (e.g. `Ace`) or `all: true`. Bots count as players. Timed changes take `duration` (seconds). Giving an `id` replaces the earlier change with the same id. Everything ends when the map changes.
 
 | Command | Arguments | What it does |
 |---|---|---|
@@ -62,6 +62,9 @@ Targets: `player` (name), `agent` (e.g. `Ace`) or `all: true`. Bots count as pla
 | `action` | `action`, target, `amount?`, `resource?` | `heal` (full without `amount`), `hurt` (never below 1 health), `refill`, `reset_cooldowns`, `give` (`resource` such as `Charge_Turret`, `Ammo`, `Keycard_Blue`, and `amount`), `swap` |
 | `weapons` | | Every spy weapon on the server, with owner, clip and magazine |
 | `action` | `action: "add_time"`, `seconds` | Adds time to the current match phase |
+| `teleport` | target, `to` (a player name or id) or `x`, `y`, `z` | Moves living players next to another player or to coordinates (`players` lists everyone's position). Blocked spots are nudged; `moved: false` when none fits. |
+| `swap_places` | `player`, `with` | Two living players trade positions |
+| `shuffle` | target (usually `all: true`) | Every selected living player moves to where another of them stood; nobody stays put |
 | `clear` | `id` or `all: true` | Ends changes early |
 | `apply` | `profile` | Switches the server to `HotProfiles/<profile>.json` for good |
 | `reload` | | Re-reads the active profile file |

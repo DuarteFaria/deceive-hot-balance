@@ -82,6 +82,9 @@ local function spies()
             address = spy:GetAddress(),
             -- GetPlayerName() returns a temporary string UE4SS reads after it is freed.
             name = state:IsValid() and state.PlayerNamePrivate:ToString() or name_of(spy),
+            -- Bots share names, so the end of the spy's object number tells them apart. Not all
+            -- digits, or the CLI would read it as a number.
+            id = (name_of(spy:GetClass()):match("^BPSpy_([^_]+)") or "spy"):lower() .. "-" .. name_of(spy):match("(%d%d?%d?%d?%d?)$"),
             agent = name_of(spy:GetClass()):match("^BPSpy_([^_]+)") or "",
             bot = not spy:IsPlayerControlled(),
         }
@@ -104,7 +107,7 @@ end
 
 local function selects(target, spy)
     return target.all
-        or (target.player ~= nil and spy.name:lower() == target.player:lower())
+        or (target.player ~= nil and (spy.name:lower() == target.player:lower() or spy.id == target.player:lower()))
         or (target.agent ~= nil and spy.agent:lower() == target.agent:lower())
 end
 
@@ -428,11 +431,13 @@ function commands.players(args)
         local health = health_of(spy.object)
         local revive = spy.object:GetComponentByClass(revive_class)
         local entry = {
-            name = spy.name, agent = spy.agent, bot = spy.bot,
+            id = spy.id, name = spy.name, agent = spy.agent, bot = spy.bot,
             alive = not health.bIsDead, health = health.Health, max_health = health.MaxHealth,
             revives = revive:IsValid() and revive.CurrentReviveCount or 0,
             effects = {},
         }
+        local location = spy.object:K2_GetActorLocation()
+        entry.location = { x = math.floor(location.X), y = math.floor(location.Y), z = math.floor(location.Z) }
         for _, effect in ipairs(effects) do
             if effect.target and selects(effect.target, spy) then table.insert(entry.effects, effect.id) end
         end
@@ -596,6 +601,97 @@ function commands.action(args)
         end
     end
     return { players = results }
+end
+
+local function location_of(actor)
+    local location = actor:K2_GetActorLocation()
+    return { X = location.X, Y = location.Y, Z = location.Z }
+end
+
+-- The engine refuses a spot inside a wall or another character and nudges into nearby free space;
+-- a few spots around the target cover a crowded one. False when none fits.
+local TELEPORT_OFFSETS = { { 0, 0 }, { 120, 0 }, { -120, 0 }, { 0, 120 }, { 0, -120 } }
+local function teleport(actor, spot)
+    local rotation = actor:K2_GetActorRotation()
+    for _, offset in ipairs(TELEPORT_OFFSETS) do
+        local destination = { X = spot.X + offset[1], Y = spot.Y + offset[2], Z = spot.Z }
+        if actor:K2_TeleportTo(destination, { Pitch = rotation.Pitch, Yaw = rotation.Yaw, Roll = rotation.Roll }) then
+            return true
+        end
+    end
+    return false
+end
+
+-- Where the spy ended up, since a crowded spot means landing next to it.
+local function moved(spy, ok)
+    local location = location_of(spy.object)
+    return { player = spy.name, moved = ok, location = { x = math.floor(location.X), y = math.floor(location.Y), z = math.floor(location.Z) } }
+end
+
+local function living(target)
+    local list = {}
+    for _, spy in ipairs(spies()) do
+        local health = health_of(spy.object)
+        if selects(target, spy) and health:IsValid() and not health.bIsDead then list[#list + 1] = spy end
+    end
+    return list
+end
+
+-- Bots can share a name, so a lookup that must find one spy refuses an ambiguous name.
+local function living_player(name)
+    local found = living({ player = name })
+    if #found == 0 then fail("no living player named " .. name) end
+    if #found > 1 then fail(#found .. " living players are named " .. name) end
+    return found[1]
+end
+
+local function coordinate(args, name)
+    local value = number_arg(args, name, true)
+    if math.abs(value) > 1e6 then fail(name .. " is outside the map") end
+    return value
+end
+
+-- { player | agent | all, to = player } or { player | agent | all, x, y, z }
+function commands.teleport(args)
+    local target, to = target_arg(args), string_arg(args, "to")
+    local anchor = to and living_player(to)
+    local spot = anchor and location_of(anchor.object)
+        or { X = coordinate(args, "x"), Y = coordinate(args, "y"), Z = coordinate(args, "z") }
+    local result = {}
+    for _, spy in ipairs(living(target)) do
+        if not (anchor and spy.address == anchor.address) then
+            result[#result + 1] = moved(spy, teleport(spy.object, spot))
+        end
+    end
+    return result
+end
+
+-- { player, with = player }. The second player only moves once the first has.
+function commands.swap_places(args)
+    local first = living_player(string_arg(args, "player") or fail("give a player"))
+    local second = living_player(string_arg(args, "with") or fail("give with=<player>"))
+    if first.address == second.address then fail("a player can't swap with themselves") end
+    local first_spot, second_spot = location_of(first.object), location_of(second.object)
+    local first_moved = teleport(first.object, second_spot)
+    return { moved(first, first_moved), moved(second, first_moved and teleport(second.object, first_spot)) }
+end
+
+-- { player | agent | all }: everyone selected moves to where another of them stood. A random order
+-- rotated by one, so nobody stays put.
+function commands.shuffle(args)
+    local group = living(target_arg(args))
+    if #group < 2 then fail("shuffle needs at least two living players") end
+    for index = #group, 2, -1 do
+        local other = math.random(index)
+        group[index], group[other] = group[other], group[index]
+    end
+    local spots = {}
+    for index, spy in ipairs(group) do spots[index] = location_of(spy.object) end
+    local result = {}
+    for index, spy in ipairs(group) do
+        result[#result + 1] = moved(spy, teleport(spy.object, spots[index % #group + 1]))
+    end
+    return result
 end
 
 function commands.clear(args)

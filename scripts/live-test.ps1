@@ -93,7 +93,26 @@ $steps = @(
     @{ Title = "HTTP API"; Before = "In a SECOND PowerShell window run:  python -m dihotbalance serve --token test123   and leave it open."
        Commands = @()
        Http = $true
-       Check = "The first request printed your status; the one without a token was refused with 401." }
+       Check = "The first request printed your status; the one without a token was refused with 401." },
+    @{ Title = "Positions"; Before = ""
+       Commands = @("players")
+       Check = "Every spy has an id and a location (x, y, z)." },
+
+    @{ Title = "Teleport to a player"; Before = "Stand somewhere far from the bots."; Bot = $true
+       Commands = @("teleport player=$Player to={bot}")
+       Check = "You appear right next to the bot (moved: true), not inside it or a wall, and can move normally." },
+
+    @{ Title = "Swap places"; Before = "Walk far away from that bot again."; Bot = $true
+       Commands = @("players", "swap_places player=$Player with={bot}")
+       Check = "You and the bot traded positions; both can move normally afterwards." },
+
+    @{ Title = "Teleport to coordinates"; Before = "Walk away from the bots."; Bot = $true
+       Commands = @("teleport player=$Player {coordinates}")
+       Check = "You land at (or next to) the spot where that bot was when the step started." },
+
+    @{ Title = "Shuffle everyone"; Before = "If you can, be in the middle of something: hacking a terminal, climbing, or carrying the package."
+       Commands = @("players", "shuffle all=true")
+       Check = "Everyone, bots included, moved to another spy's position; you can keep playing. Note what happened to the action you were doing." }
 )
 
 for ($i = $From; $i -le $steps.Count; $i++) {
@@ -102,7 +121,19 @@ for ($i = $From; $i -le $steps.Count; $i++) {
     Write-Host "`n[$i/$($steps.Count)] $($step.Title)" -ForegroundColor Yellow
     if ($step.Before) { Write-Host "Before: $($step.Before)"; Read-Host "Press Enter when ready" | Out-Null }
     "--- [$i] $($step.Title)" | Out-File $log -Append -Encoding utf8
-    foreach ($line in $step.Commands) { Invoke-Mod $line }
+    if ($step.Bot) {
+        # A living bot, the same one each step while it lives, by id since bots share names.
+        $spies = & python -m dihotbalance players | Out-String | ConvertFrom-Json
+        $bot = $spies | Where-Object { $_.bot -and $_.alive -and (-not $botId -or $_.id -eq $botId) } | Select-Object -First 1
+        if (-not $bot) { $bot = $spies | Where-Object { $_.bot -and $_.alive } | Select-Object -First 1 }
+        $botId = $bot.id
+        Write-Host "Using bot $($bot.name) (id $($bot.id))"
+        "bot $($bot.name) id $($bot.id) at $($bot.location | ConvertTo-Json -Compress)" | Out-File $log -Append -Encoding utf8
+    }
+    foreach ($line in $step.Commands) {
+        if ($bot) { $line = $line -replace "\{bot\}", $bot.id -replace "\{coordinates\}", "x=$($bot.location.x) y=$($bot.location.y) z=$($bot.location.z)" }
+        Invoke-Mod $line
+    }
     if ($step.Http) {
         try {
             $status = Invoke-RestMethod http://127.0.0.1:8787/v1/status -Headers @{ Authorization = "Bearer test123" }

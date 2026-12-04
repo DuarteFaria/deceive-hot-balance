@@ -136,10 +136,10 @@ for ($i = $From; $i -le $steps.Count; $i++) {
     }
     if ($step.Http) {
         try {
-            $status = Invoke-RestMethod http://127.0.0.1:8787/v1/status -Headers @{ Authorization = "Bearer test123" }
+            $status = Invoke-RestMethod http://127.0.0.1:8791/v1/status -Headers @{ Authorization = "Bearer test123" }
             $text = "with token: " + ($status | ConvertTo-Json -Depth 5)
         } catch { $text = "with token failed: $_" }
-        try { Invoke-RestMethod http://127.0.0.1:8787/v1/status | Out-Null; $text += "`nwithout token: NOT refused" }
+        try { Invoke-RestMethod http://127.0.0.1:8791/v1/status | Out-Null; $text += "`nwithout token: NOT refused" }
         catch { $text += "`nwithout token: $($_.Exception.Response.StatusCode.value__)" }
         Write-Host $text
         $text | Out-File $log -Append -Encoding utf8

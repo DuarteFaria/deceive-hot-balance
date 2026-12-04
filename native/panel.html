@@ -1,0 +1,1103 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hot Balance</title>
+<style>
+:root {
+  --bg: #f4f3ef; --panel: #ffffff; --sunken: #efede8; --line: #e2dfd8; --text: #1d1c1a; --muted: #6f6b63;
+  --accent: #b3471d; --accent-text: #ffffff; --accent-soft: #f6e4da;
+  --help: #2f7a55; --hinder: #b3471d; --chaos: #6a4fa3; --match: #6f6b63;
+  --ok: #2f7a55; --error: #a32b1c; --bar: #3d8a62; --bar-low: #c4532a;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #131312; --panel: #1c1b19; --sunken: #232220; --line: #2f2d29; --text: #ecebe7; --muted: #9a958b;
+    --accent: #e0703f; --accent-text: #131312; --accent-soft: #3a2519;
+    --help: #6fbf94; --hinder: #e8865a; --chaos: #a891d8; --match: #9a958b;
+    --ok: #6fbf94; --error: #f08a72; --bar: #6fbf94; --bar-low: #e8865a;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.45 system-ui, "Segoe UI", sans-serif; }
+main { max-width: 1440px; margin: 0 auto; padding: 16px 16px 72px; display: grid; gap: 14px; }
+section, aside { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 16px; min-width: 0; }
+h2 { margin: 0 0 10px; font-size: 12px; font-weight: 600; letter-spacing: .07em; text-transform: uppercase; color: var(--muted); }
+h3 { margin: 0 0 8px; font-size: 13px; font-weight: 600; }
+button, select, input { font: inherit; color: inherit; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 6px 10px; }
+input { width: 100%; }
+button { cursor: pointer; white-space: nowrap; }
+button:hover:not(:disabled) { border-color: var(--muted); }
+button:disabled { opacity: .45; cursor: default; }
+button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-text); font-weight: 600; }
+button.link { border: 0; background: none; padding: 4px 0; color: var(--accent); font-weight: 600; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.muted { color: var(--muted); }
+.notice { margin: 0; padding: 10px 14px; border-radius: 8px; background: var(--accent-soft); color: var(--error); }
+[hidden] { display: none !important; }
+
+/* Match line */
+.status { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 22px; padding: 14px 18px; }
+.status .map { font-size: 20px; font-weight: 650; }
+.status .phase { padding: 2px 10px; border-radius: 999px; background: var(--sunken); font-weight: 600; font-size: 13px; }
+.status .terminals { display: inline-flex; align-items: center; gap: 4px; color: var(--muted); font-size: 13px; }
+.pip { width: 10px; height: 10px; border-radius: 3px; background: var(--sunken); border: 1px solid var(--line); }
+.pip.on { background: var(--accent); border-color: var(--accent); }
+.status .clock { font-size: 20px; font-weight: 650; font-variant-numeric: tabular-nums; }
+.status .hop { margin-left: auto; display: flex; gap: 8px; }
+
+/* Target + directives */
+.layout { display: grid; grid-template-columns: 270px minmax(0, 1fr) 340px; gap: 14px; align-items: start; }
+.side { display: grid; gap: 14px; }
+.spies ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
+.spy { width: 100%; text-align: left; display: grid; grid-template-columns: 1fr auto; gap: 3px 10px; padding: 8px 10px; border: 1px solid transparent; border-radius: 7px; background: none; }
+.spy:hover:not(:disabled) { background: var(--sunken); border-color: transparent; }
+.spy[aria-pressed="true"] { background: var(--accent-soft); border-color: var(--accent); }
+.spy .name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; }
+.spy .who { color: var(--muted); font-weight: 400; }
+.spy .hp { font-variant-numeric: tabular-nums; color: var(--muted); }
+.spy .bar { grid-column: 1 / -1; height: 3px; border-radius: 2px; background: var(--line); overflow: hidden; }
+.spy .bar i { display: block; height: 100%; background: var(--bar); }
+.spy .bar i.low { background: var(--bar-low); }
+.spy .tags { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 4px; }
+.spy.out .name { text-decoration: line-through; color: var(--muted); font-weight: 400; }
+.tag { padding: 0 7px; border-radius: 999px; background: var(--sunken); font-size: 12px; }
+.spies .everyone .name { font-weight: 650; }
+
+.target { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 10px; padding-bottom: 14px; margin-bottom: 14px; border-bottom: 1px solid var(--line); }
+.target .label { color: var(--muted); }
+.target strong { font-size: 18px; }
+.target .all-directives { margin-left: auto; }
+.group + .group { margin-top: 16px; }
+.group h3 { display: flex; gap: 8px; align-items: baseline; }
+.group h3 .muted { font-weight: 400; font-size: 12px; }
+.buttons { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 8px; align-items: start; }
+.slot { position: relative; display: grid; }
+.directive { position: relative; text-align: left; display: grid; align-content: start; gap: 1px; padding: 8px 12px 8px 14px; white-space: normal; border-radius: 8px; }
+.directive::before { content: ""; position: absolute; left: 0; top: 8px; bottom: 8px; width: 3px; border-radius: 2px; background: var(--kind); }
+.directive b { font-weight: 600; }
+.directive span { color: var(--muted); font-size: 12.5px; }
+.directive.done { border-color: var(--ok); }
+.slot .remove { position: absolute; top: 4px; right: 4px; padding: 0 6px; border: 0; background: none; color: var(--muted); font-size: 15px; line-height: 1.2; opacity: 0; }
+.slot:hover .remove, .slot .remove:focus-visible { opacity: 1; }
+.help { --kind: var(--help); } .hinder { --kind: var(--hinder); } .chaos { --kind: var(--chaos); } .match { --kind: var(--match); } .yours { --kind: var(--accent); }
+
+/* Builder */
+.kinds { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 14px; }
+.kinds button[aria-pressed="true"] { background: var(--text); color: var(--panel); border-color: var(--text); }
+.form { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 10px 12px; }
+.form label { display: grid; gap: 4px; font-size: 12.5px; color: var(--muted); }
+.form label > * { color: var(--text); }
+.summary { margin: 14px 0 0; padding: 10px 12px; border-radius: 8px; background: var(--sunken); }
+.builder-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 12px; }
+.builder-actions input { width: 220px; }
+.profiles { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--line); display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+
+/* Running + activity */
+.heading { display: flex; align-items: baseline; justify-content: space-between; }
+.list { list-style: none; margin: 0; padding: 0; }
+.list li { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 12px; align-items: center; padding: 7px 0; border-top: 1px solid var(--line); }
+.list li:first-child { border-top: 0; }
+.list .time { font-variant-numeric: tabular-nums; color: var(--muted); }
+.activity li { grid-template-columns: auto 1fr; }
+.activity .error { color: var(--error); }
+.empty { color: var(--muted); margin: 0; }
+
+/* Screens + profiles */
+.screens { display: flex; gap: 4px; }
+.screens button { border: 0; background: none; padding: 6px 10px; color: var(--muted); font-weight: 600; border-radius: 6px; }
+.screens button[aria-pressed="true"] { background: var(--panel); color: var(--text); box-shadow: inset 0 0 0 1px var(--line); }
+.profiles-head { display: flex; flex-wrap: wrap; align-items: end; justify-content: space-between; gap: 10px 16px; margin-bottom: 12px; }
+.profiles-head p { margin: 2px 0 0; }
+.profiles-head .actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.upload { position: relative; overflow: hidden; display: inline-block; padding: 6px 10px; border: 1px solid var(--line); border-radius: 6px; cursor: pointer; }
+.upload:hover { border-color: var(--muted); }
+.upload input { position: absolute; inset: 0; opacity: 0; cursor: pointer; }
+.profile-list { list-style: none; margin: 0; padding: 0; }
+.profile-list li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px 16px; align-items: center; padding: 12px 0; border-top: 1px solid var(--line); }
+.profile-list li:first-child { border-top: 0; }
+.profile-list .note { margin: 2px 0 0; color: var(--muted); font-size: 13px; max-width: 70ch; }
+.profile-list .problem { color: var(--error); }
+.profile-list .actions { display: flex; flex-wrap: wrap; gap: 6px; justify-content: end; }
+.badge { padding: 1px 8px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); font-size: 12px; font-weight: 600; margin-left: 6px; }
+.editor-head { display: flex; flex-wrap: wrap; align-items: end; gap: 10px 12px; margin-bottom: 14px; padding-bottom: 14px; border-bottom: 1px solid var(--line); }
+.editor-head label { display: grid; gap: 4px; font-size: 12.5px; color: var(--muted); }
+.editor-head label > * { color: var(--text); }
+.editor-head input { width: 200px; }
+.editor-body { display: grid; grid-template-columns: 290px minmax(0, 1fr); gap: 18px; align-items: start; }
+.tree { position: sticky; top: 12px; max-height: calc(100vh - 24px); overflow: auto; padding-right: 6px; }
+.tree ul { list-style: none; margin: 0; padding: 0; }
+.node { width: 100%; display: grid; grid-template-columns: 12px minmax(0, 1fr) auto; gap: 6px; align-items: center; text-align: left;
+  border: 0; background: none; padding: 6px 8px 6px calc(8px + var(--depth) * 16px); border-radius: 6px; white-space: normal; }
+.node:hover { background: var(--sunken); }
+.node.selected { background: var(--accent-soft); }
+.node.top { font-weight: 650; margin-top: 6px; }
+.node .chevron { color: var(--muted); font-size: 11px; }
+.node .count { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.node .count.changed { color: var(--accent); font-weight: 600; }
+.pane-head { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; margin-bottom: 8px; }
+.pane-head h3 { margin: 0 auto 0 0; font-size: 16px; }
+.pane-head input[type="search"] { width: 240px; }
+.pane-head .check { display: flex; align-items: center; gap: 6px; }
+.pane-head .check input { width: auto; }
+.settings { width: 100%; border-collapse: collapse; }
+.settings th { text-align: left; font-size: 12px; font-weight: 600; color: var(--muted); padding: 6px 8px; border-bottom: 1px solid var(--line); }
+.settings td { padding: 5px 8px; border-bottom: 1px solid var(--line); vertical-align: middle; }
+.settings .info { display: block; font-size: 12px; color: var(--muted); max-width: 62ch; }
+.settings tr.group td { padding: 16px 8px 4px; font-weight: 650; border-bottom: 1px solid var(--line); }
+.settings .delta { font-size: 12.5px; font-variant-numeric: tabular-nums; color: var(--accent); }
+.settings input { width: 120px; }
+.settings tr.changed td:first-child { box-shadow: inset 3px 0 0 var(--accent); }
+.settings .reset { visibility: hidden; }
+.settings tr.changed .reset { visibility: visible; }
+
+.toast { position: fixed; left: 50%; bottom: 18px; transform: translateX(-50%); max-width: min(640px, calc(100vw - 32px)); padding: 10px 16px; border-radius: 8px; background: var(--text); color: var(--panel); box-shadow: 0 6px 24px rgb(0 0 0 / .25); }
+.toast.error { background: var(--error); color: #fff; }
+
+@media (max-width: 1180px) {
+  .layout { grid-template-columns: 250px minmax(0, 1fr); }
+  .side { grid-column: 1 / -1; grid-template-columns: 1fr 1fr; align-items: start; }
+}
+@media (max-width: 760px) {
+  .layout, .side { grid-template-columns: 1fr; }
+  .status .hop { margin-left: 0; }
+}
+</style>
+</head>
+<body>
+<main>
+  <nav class="screens" aria-label="Screens">
+    <button id="show-match" aria-pressed="true">Match</button>
+    <button id="show-profiles" aria-pressed="false">Profiles</button>
+  </nav>
+  <p class="notice" id="offline" hidden>The server isn't answering. Start it from Briefcase; this page reconnects by itself.</p>
+
+  <section class="status" aria-label="Match">
+    <span class="map" id="map">Waiting for the server</span>
+    <span class="phase" id="phase" hidden></span>
+    <span class="terminals" id="terminals" hidden></span>
+    <span class="clock" id="clock"></span>
+    <span class="hop">
+      <select id="hop-map" aria-label="Map to hop to"></select>
+      <button id="hop">Hop to another map</button>
+    </span>
+  </section>
+
+  <div class="layout" id="match-screen">
+    <aside class="spies" aria-label="Target">
+      <h2>Target</h2>
+      <ul id="spies"></ul>
+    </aside>
+
+    <section aria-label="Directives">
+      <div class="target">
+        <span class="label" id="target-label">Directives run on</span>
+        <strong id="target-name">nobody yet</strong>
+        <span class="muted" id="target-detail"></span>
+        <button class="link all-directives" id="open-builder">Create a directive</button>
+      </div>
+
+      <div id="quick"></div>
+
+      <div id="builder" hidden>
+        <div class="kinds" id="kinds" role="group" aria-label="Kind of directive"></div>
+        <div class="form" id="form"></div>
+        <p class="summary" id="summary"></p>
+        <div class="builder-actions">
+          <button class="primary" id="build-run">Run now</button>
+          <input id="save-name" placeholder="Name, e.g. Turret party" aria-label="Name for the saved directive">
+          <button id="build-save">Save as directive</button>
+          <button class="link" id="close-builder">Back to directives</button>
+        </div>
+      </div>
+    </section>
+
+  <div class="side">
+    <section aria-label="Running">
+      <div class="heading"><h2>Running</h2><button class="link" id="end-all" hidden>End all</button></div>
+      <ul class="list" id="running"></ul>
+      <p class="empty" id="running-empty">Nothing running. Timed directives show up here until they end.</p>
+    </section>
+    <section aria-label="Activity">
+      <h2>Activity</h2>
+      <ul class="list activity" id="activity"></ul>
+      <p class="empty" id="activity-empty">What you run shows up here, with the server's answer.</p>
+    </section>
+  </div>
+  </div>
+
+  <section id="profiles-screen" aria-label="Balance profiles" hidden>
+    <div id="profile-index">
+      <div class="profiles-head">
+        <div>
+          <h2>Balance profiles</h2>
+          <p>Running now: <strong id="running-profile">unknown</strong></p>
+        </div>
+        <div class="actions">
+          <label class="upload">Upload a profile…<input type="file" id="upload" accept=".json,application/json"></label>
+          <button id="save-current">Save the running profile as…</button>
+          <button id="new-profile">New from the game's defaults</button>
+        </div>
+      </div>
+      <ul class="profile-list" id="profile-list"></ul>
+      <p class="empty" id="profiles-empty" hidden>No profiles yet. Upload one, or save the running profile.</p>
+    </div>
+
+    <div id="editor" hidden>
+      <div class="editor-head">
+        <label>File name<input id="e-file"></label>
+        <label>Profile name<input id="e-name"></label>
+        <button class="primary" id="e-save">Save</button>
+        <button class="link" id="e-close">Back to profiles</button>
+        <span class="muted" id="e-count"></span>
+      </div>
+      <div class="editor-body">
+        <nav class="tree" id="e-tree" aria-label="Settings by agent and gadget"></nav>
+        <div>
+          <div class="pane-head">
+            <h3 id="e-title"></h3>
+            <input id="e-search" type="search" placeholder="Search every setting" aria-label="Search every setting">
+            <label class="check"><input type="checkbox" id="e-changed"> Changed only</label>
+          </div>
+          <table class="settings">
+            <thead><tr><th>Setting</th><th>Value</th><th>Change</th><th>Default</th><th>Allowed</th><th></th></tr></thead>
+            <tbody id="e-rows"></tbody>
+          </table>
+          <p class="muted" id="e-more"></p>
+        </div>
+      </div>
+    </div>
+  </section>
+</main>
+<div class="toast" id="toast" role="status" hidden></div>
+
+<script>
+const MAPS = ["LVL_Silverreef", "LVL_FragrantShore", "LVL_Hardsell", "LVL_SoundEclipse", "LVL_Diamondspire"];
+const PHASES = {
+  LOADING: "Loading", PREGAME: "Lobby", POSING_SPY_INTRO: "Intro", VAULT_LOCKED: "Vault locked",
+  VAULT_UNLOCKED: "Vault open", EXTRACTION_ARRIVING: "Extraction inbound", EXTRACTION_ARRIVED: "Extraction",
+  RESULT_SCREEN: "Results", GAME_FINISHED: "Match over",
+};
+const AGENTS = ["Ace", "Cavaliere", "Chavez", "Hans", "Larcin", "Octo", "Sasori", "Socialite", "Squire", "Vigil", "Xiu", "Yumi"];
+const RESOURCES = {
+  Ammo: "Ammo", Intel: "Intel", Keycard_Green: "Green keycard", Keycard_Blue: "Blue keycard", Keycard_Purple: "Purple keycard",
+  Keycard_Orange: "Orange keycard", Charge_Active: "Ability charge", Charge_HealthConsumable: "Health stim",
+  Charge_Turret: "Turret", Charge_Drone: "Drone", Charge_DroneDart: "Drone dart", Charge_BouncingMat: "Bounce pad",
+  Charge_UmbrellaShield: "Umbrella shield", Charge_Scrambler: "Scrambler", Charge_HackTrap: "Hack trap", Charge_GooPod: "Goo pod",
+  Charge_Tripwire: "Tripwire", Charge_SpyGlass: "Spyglass", Charge_OcclusionGadget: "Smoke", Charge_SoundMachine: "Sound machine",
+  Charge_NPCBug: "Bug", Charge_OverchargedNavmode: "Overcharged navmode",
+};
+const STATS = {
+  max_health: { name: "Max health", value: true }, magazine: { name: "Magazine", value: true },
+  cooldown: { name: "Gadget cooldowns" }, damage_taken: { name: "Damage taken", up: true },
+  damage_dealt: { name: "Damage dealt", up: true },
+};
+const BALANCE = {
+  damage: { name: "Weapon damage", args: { table: "DT_Balancing_*Weapons", field: "DamageBehaviors*.Damage" } },
+  reload: { name: "Reload time", args: { table: "DT_Balancing_*Weapons", field: "ReloadTime" } },
+  magazine: { name: "Magazine size", args: { table: "DT_Balancing_*Weapons", field: "MagSize" } },
+  gadgets: { name: "Gadget cooldowns", args: { table: "DT_Gadgets_Balancing", field: "Cooldown" }, everyone: true },
+  custom: { name: "A custom setting" },
+};
+// target: "spy" runs on the chosen target, "all" always on everyone, null on the match.
+const GROUPS = [
+  { kind: "help", name: "Help", items: [
+    { key: "patch", name: "Patch up", about: "Full heal", target: "spy", cmd: "action", args: { action: "heal" } },
+    { key: "reload", name: "Fresh mag", about: "Fills the clip", target: "spy", cmd: "action", args: { action: "refill" } },
+    { key: "ready", name: "Ready gadgets", about: "Gadgets and ability ready now", target: "spy", cmd: "action", args: { action: "reset_cooldowns" } },
+    { key: "plated", name: "Plated", about: "50% more max health, 90 s", target: "spy", cmd: "effect", args: { stat: "max_health", multiply: 1.5, duration: 90 } },
+    { key: "quick", name: "Quick hands", about: "Gadgets recharge 2× faster, 2 min", target: "spy", cmd: "effect", args: { stat: "cooldown", multiply: 0.5, duration: 120 } },
+  ] },
+  { kind: "hinder", name: "Hinder", items: [
+    { key: "glass", name: "Glass cannon", about: "Takes double damage, 60 s", target: "spy", cmd: "effect", args: { stat: "damage_taken", multiply: 2, duration: 60 } },
+    { key: "jammed", name: "Jammed", about: "Gadgets recharge 2× slower, 2 min", target: "spy", cmd: "effect", args: { stat: "cooldown", multiply: 2, duration: 120 } },
+    { key: "bleed", name: "Bleed", about: "Loses 25 health, never below 1", target: "spy", cmd: "action", args: { action: "hurt", amount: 25 } },
+  ] },
+  { kind: "chaos", name: "Chaos", note: "always everyone", items: [
+    { key: "shuffle", name: "Shuffle", about: "Every living spy moves to another's spot", target: "all", cmd: "shuffle", args: {} },
+  ] },
+  { kind: "match", name: "Match", note: "ignores the target", items: [
+    { key: "overtime", name: "Overtime", about: "Adds 60 s to this phase", target: null, cmd: "action", args: { action: "add_time", seconds: 60 } },
+  ] },
+];
+const BUILT_IN = GROUPS.flatMap(group => group.items);
+
+const $ = id => document.getElementById(id);
+const html = text => String(text).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+const mapName = map => map ? map.replace(/^LVL_/, "").replace(/([a-z])([A-Z])/g, "$1 $2") : "";
+const clock = seconds => Math.floor(seconds / 60) + ":" + String(Math.floor(seconds % 60)).padStart(2, "0");
+const option = (value, text) => new Option(text, value);
+
+// Lists refresh every 2 s. Rows are kept by key and only their contents change, so a click that lands
+// during a refresh still reaches its button.
+function keyed(list, items, fill) {
+  const rows = new Map([...list.children].map(li => [li.dataset.key, li]));
+  items.forEach((item, index) => {
+    const li = rows.get(item.key) || Object.assign(document.createElement("li"), { innerHTML: "<button></button>" });
+    rows.delete(item.key);
+    li.dataset.key = item.key;
+    fill(li, item);
+    if (list.children[index] !== li) list.insertBefore(li, list.children[index] || null);
+  });
+  rows.forEach(li => li.remove());
+}
+const setHTML = (element, markup) => { if (element.innerHTML !== markup) element.innerHTML = markup; };
+
+let spies = [], target, targetName = "", saved = null, activity = [], kind = "effect";
+
+// Commands answer {ok, result|error}; a profile file comes back as it is.
+async function request(url, body) {
+  const response = await fetch(url, body === undefined ? {} : {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+  });
+  const reply = await response.json();
+  if (!response.ok) throw new Error(reply.error);
+  return "ok" in reply ? reply.result : reply;
+}
+const call = (cmd, args) => request("/v1/" + cmd, args);
+
+// Who a directive hits, as args and as words. A spy who left stays the target so Run fails instead of hitting everyone.
+function targetArgs(directive) {
+  if (directive.target === "spy") return target ? { player: target } : { all: true };
+  return directive.target === "all" ? { all: true } : {};
+}
+function targetWords(directive) {
+  if (directive.target === "spy") return target ? targetName : "everyone";
+  return directive.target === "all" ? "everyone" : "the match";
+}
+
+const pending = new Set();
+let toastTimer;
+function report(text, error, detail) {
+  activity.unshift({ at: new Date(), text: detail || text, error });
+  activity.length = Math.min(activity.length, 12);
+  renderActivity();
+  $("toast").textContent = text;
+  $("toast").className = "toast" + (error ? " error" : "");
+  $("toast").hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { $("toast").hidden = true; }, error ? 6000 : 3000);
+}
+
+// Who the server says it reached: actions list players, moves list who moved.
+function reached(result) {
+  const list = Array.isArray(result) ? result : result && result.players;
+  if (!Array.isArray(list)) return null;
+  const missed = p => p.moved === false || p.result === false;
+  return { names: list.filter(p => !missed(p)).map(p => p.player), skipped: list.filter(missed).map(p => p.player) };
+}
+
+async function run(directive, button) {
+  const args = { ...directive.args, ...targetArgs(directive) };
+  if (["effect", "balance"].includes(directive.cmd)) args.id = directive.key + "-" + Date.now().toString(36);
+  const words = directive.words || `${directive.name} on ${targetWords(directive)}`;
+  if (button) { pending.add(button); button.disabled = true; }
+  try {
+    const who = reached(await call(directive.cmd, args));
+    if (who && !who.names.length) throw new Error("it reached nobody" + (who.skipped.length ? ` (${who.skipped.join(", ")} out)` : ""));
+    const text = words + (args.duration ? ` for ${clock(args.duration)}` : "");
+    const single = who && who.names.length === 1 && who.names[0] === targetName;
+    if (!who || single) report(text);
+    else report(`${text}: ${who.names.length > 3 ? who.names.length + " spies" : who.names.join(", ")}`, false,
+      `${text}: ${who.names.join(", ")}${who.skipped.length ? `; skipped ${who.skipped.join(", ")} (out)` : ""}`);
+    if (button) { button.classList.add("done"); setTimeout(() => button.classList.remove("done"), 1200); }
+  } catch (error) {
+    report(`${words} failed: ${error.message}`, true);
+  } finally {
+    if (button) { pending.delete(button); button.disabled = false; }
+    renderTarget();
+    if (!$("builder").hidden) updateBuilder();
+    refresh();
+  }
+}
+
+/* Match line */
+function renderStatus(status) {
+  if (runningProfile !== (status.profile || "")) {
+    runningProfile = status.profile || "";
+    $("running-profile").textContent = runningProfile || "unknown";
+    if (!$("profiles-screen").hidden) renderProfiles();
+  }
+  $("map").textContent = mapName(status.map) || "No map loaded";
+  $("phase").textContent = PHASES[status.phase] || "";
+  $("phase").hidden = !status.phase;
+  $("terminals").hidden = !status.terminals_needed;
+  $("terminals").innerHTML = "Terminals " + Array.from({ length: status.terminals_needed || 0 },
+    (_, i) => `<i class="pip${i < status.terminals ? " on" : ""}"></i>`).join("");
+  $("terminals").title = `${status.terminals} of ${status.terminals_needed} terminals hacked`;
+  $("clock").textContent = status.time_left > 0 ? clock(status.time_left) : "";
+  const current = $("hop-map").value;
+  $("hop-map").replaceChildren(...MAPS.filter(m => m !== status.map).map(m => option(m, mapName(m))));
+  if (current && current !== status.map) $("hop-map").value = current;
+}
+
+/* Target */
+const effectName = id => [...BUILT_IN, ...(saved || [])].find(d => id.startsWith(d.key + "-"))?.name;
+
+function renderSpies() {
+  const ordered = [...spies].sort((a, b) => (b.alive - a.alive) || (a.bot - b.bot) || a.name.localeCompare(b.name));
+  const gone = target && !spies.some(s => s.id === target);
+  const items = [{ everyone: true }, ...ordered, ...(gone ? [{ gone: true, id: target, name: targetName }] : [])];
+  keyed($("spies"), items.map(spy => ({ ...spy, key: spy.everyone ? "" : spy.id })), (li, spy) => {
+    const button = li.querySelector("button");
+    const id = spy.everyone ? null : spy.id;
+    button.className = "spy" + (spy.everyone ? " everyone" : "") + (spy.alive === false || spy.gone ? " out" : "");
+    button.setAttribute("aria-pressed", String(id === target));
+    if (spy.everyone) {
+      const living = spies.filter(s => s.alive).length;
+      setHTML(button, `<span class="name">Everyone</span><span class="hp">${living} alive</span>`);
+    } else if (spy.gone) {
+      setHTML(button, `<span class="name">${html(spy.name)}</span><span class="hp">left</span>`);
+    } else {
+      const share = spy.max_health ? Math.max(0, spy.health / spy.max_health) : 0;
+      const tags = spy.effects.map(e => `<span class="tag">${html(effectName(e) || "custom")}</span>`).join("");
+      setHTML(button, `<span class="name">${html(spy.name)} <span class="who">${html(spy.agent)}${spy.bot ? " · bot" : ""}</span></span>
+        <span class="hp">${spy.alive ? Math.round(spy.health) + " / " + Math.round(spy.max_health) : "out"}</span>
+        <span class="bar"><i class="${share < 0.35 ? "low" : ""}" style="width:${share * 100}%"></i></span>
+        ${tags ? `<span class="tags">${tags}</span>` : ""}`);
+    }
+    button.onclick = () => {
+      target = id;
+      targetName = spy.name || "";
+      renderSpies();
+      renderTarget();
+      if (!$("builder").hidden) updateBuilder();
+    };
+  });
+}
+
+function renderTarget() {
+  const spy = spies.find(s => s.id === target);
+  const gone = target && !spy, unchosen = target === undefined;
+  if (kind === "balance" && !$("builder").hidden) {
+    $("target-label").textContent = "Balance changes apply to";
+    $("target-name").textContent = value("b-agent") && !BALANCE[value("b-setting")].everyone ? "every " + value("b-agent") : "every agent";
+    $("target-detail").textContent = "by agent; the spy target doesn't apply";
+  } else {
+    $("target-label").textContent = "Directives run on";
+    $("target-name").textContent = unchosen ? "nobody yet" : target ? targetName : "everyone";
+    $("target-detail").textContent = unchosen ? "pick a spy or Everyone on the left"
+      : gone ? "left the match; pick another target"
+      : spy ? `${spy.agent}${spy.bot ? " · bot" : ""} · ${spy.alive ? Math.round(spy.health) + " health" : "out"}`
+      : `all ${spies.filter(s => s.alive).length} living spies`;
+  }
+  for (const button of document.querySelectorAll("[data-needs-target]")) {
+    const wrong = { everyone: target !== null, spy: !target }[button.dataset.only];
+    button.disabled = pending.has(button) || gone || unchosen || !!wrong;
+    button.title = wrong && !unchosen ? ONLY[button.dataset.only] : "";
+  }
+}
+
+/* Directives */
+function scopeOf(directive) {
+  if (directive.cmd === "balance") return "every " + (directive.args.agent || "agent");
+  if (directive.only === "everyone") return "everyone";
+  return { spy: "the target", all: "everyone" }[directive.target] || "the match";
+}
+
+function directiveButton(directive, kindClass, onRemove) {
+  const slot = document.createElement("div");
+  slot.className = "slot";
+  const button = document.createElement("button");
+  button.className = "directive " + kindClass;
+  const about = onRemove ? `${directive.about} · on ${scopeOf(directive)}` : directive.about;
+  button.innerHTML = `<b>${html(directive.name)}</b><span>${html(about)}</span>`;
+  if (directive.target === "spy") button.dataset.needsTarget = "";
+  if (directive.only) button.dataset.only = directive.only;
+  button.onclick = () => run(directive, button);
+  slot.append(button);
+  if (onRemove) {
+    const remove = document.createElement("button");
+    remove.className = "remove";
+    remove.textContent = "×";
+    remove.setAttribute("aria-label", "Remove " + directive.name);
+    remove.onclick = onRemove;
+    slot.append(remove);
+  }
+  return slot;
+}
+
+function renderQuick() {
+  const groups = [...GROUPS];
+  if (saved?.length) groups.push({ kind: "yours", name: "Yours", items: saved, removable: true });
+  $("quick").replaceChildren(...groups.map(group => {
+    const div = document.createElement("div");
+    div.className = "group";
+    div.innerHTML = `<h3>${group.name}${group.note ? ` <span class="muted">${group.note}</span>` : ""}</h3>`;
+    const buttons = document.createElement("div");
+    buttons.className = "buttons";
+    buttons.append(...group.items.map((directive, index) => directiveButton(directive, group.kind,
+      group.removable && (() => saveDirectives(saved.filter((_, i) => i !== index), `Removed ${directive.name}`)))));
+    div.append(buttons);
+    return div;
+  }));
+  renderTarget();
+}
+
+async function saveDirectives(list, message) {
+  try {
+    await call("save_presets", { list });
+    saved = list;
+    renderQuick();
+    report(message);
+  } catch (error) {
+    report("Couldn't save: " + error.message, true);
+  }
+}
+
+/* Builder */
+const ONLY = { everyone: "Shuffle moves a group; pick Everyone as the target.", spy: "Swapping needs one spy as the target, not everyone." };
+const KINDS = { effect: "Effect", action: "Action", move: "Move", balance: "Balance" };
+const field = (label, control) => `<label>${label}${control}</label>`;
+const select = (id, options) => `<select id="${id}">${Object.entries(options).map(([v, t]) => `<option value="${v}">${html(t)}</option>`).join("")}</select>`;
+const number = (id, value, extra = "") => `<input id="${id}" type="number" value="${value}" ${extra}>`;
+const spyOptions = () => Object.fromEntries(spies.filter(s => s.alive).map(s => [s.id, s.name]));
+
+function renderBuilder() {
+  $("kinds").replaceChildren(...Object.entries(KINDS).map(([key, name]) => {
+    const button = document.createElement("button");
+    button.textContent = name;
+    button.setAttribute("aria-pressed", String(key === kind));
+    button.onclick = () => { kind = key; renderBuilder(); };
+    return button;
+  }));
+  const forms = {
+    effect: field("Change", select("b-stat", Object.fromEntries(Object.entries(STATS).map(([k, s]) => [k, s.name]))))
+      + field("How", select("b-mode", { multiply: "Multiply by", value: "Set to" }))
+      + field("Amount", number("b-amount", 2, 'step="0.1" min="0"'))
+      + field("For (seconds, 0 = until the map changes)", number("b-duration", 60, 'min="0"')),
+    action: field("Action", select("b-action", { heal: "Heal", hurt: "Hurt", refill: "Refill the clip", reset_cooldowns: "Ready gadgets", give: "Give" }))
+      + field("Amount (heal: blank for full)", number("b-amount", "", 'min="1"'))
+      + field("What to give", select("b-resource", RESOURCES)),
+    move: field("Move", select("b-move", { teleport: "Teleport next to", swap: "Swap places with", shuffle: "Shuffle among themselves" }))
+      + field("Spy", select("b-spy", spyOptions())),
+    balance: field("Agent", select("b-agent", { "": "Every agent", ...Object.fromEntries(AGENTS.map(a => [a, a])) }))
+      + field("Setting", select("b-setting", Object.fromEntries(Object.entries(BALANCE).map(([k, b]) => [k, b.name]))))
+      + field("Multiply by", number("b-amount", 0.8, 'step="0.05" min="0"'))
+      + field("For (seconds, 0 = until the map changes)", number("b-duration", 180, 'min="0"'))
+      + field("Table (custom)", '<input id="b-table" placeholder="DT_Ace_ActivesBalancing">')
+      + field("Field (custom)", '<input id="b-field" placeholder="Duration">'),
+  };
+  $("form").innerHTML = forms[kind];
+  for (const control of $("form").querySelectorAll("select, input")) control.oninput = updateBuilder;
+  updateBuilder();
+}
+
+const value = id => $(id)?.value;
+const show = (id, visible) => { $(id).closest("label").hidden = !visible; };
+
+// The builder's current directive: { name, about, target, cmd, args, only? }, or { problem }.
+function built() {
+  const directive = shaped();
+  if (directive.problem || kind === "balance") return directive;
+  if (target === undefined) return { problem: "Pick a spy or Everyone on the left first." };
+  if (target && !spies.some(s => s.id === target)) return { problem: "The target left the match; pick another." };
+  return directive;
+}
+
+function shaped() {
+  const amount = parseFloat(value("b-amount")), duration = parseInt(value("b-duration"), 10);
+  const timed = duration > 0 ? { duration } : {};
+  const forTime = duration > 0 ? ` for ${clock(duration)}` : " until the map changes";
+  if (["effect", "balance"].includes(kind) && !(duration >= 0 && value("b-duration") !== "")) return { problem: "Give a duration in seconds (0 lasts until the map changes)." };
+  if (kind === "effect") {
+    const stat = STATS[value("b-stat")], mode = stat.value ? value("b-mode") : "multiply";
+    show("b-mode", stat.value);
+    if (!(amount >= 0)) return { problem: "Give an amount." };
+    if (stat.up && amount < 1) return { problem: `${stat.name} can only go up (1 or more).` };
+    const change = mode === "multiply" ? `× ${amount}` : `set to ${amount}`;
+    return { target: "spy", cmd: "effect", name: `${stat.name} ${change}`, about: `${stat.name} ${change}${forTime}`,
+      args: { stat: value("b-stat"), [mode]: amount, ...timed } };
+  }
+  if (kind === "action") {
+    const action = value("b-action");
+    show("b-resource", action === "give");
+    show("b-amount", ["heal", "hurt", "give"].includes(action));
+    if (["hurt", "give"].includes(action) && !(amount > 0)) return { problem: "Give an amount above 0." };
+    if (action === "heal" && value("b-amount") !== "" && !(amount > 0)) return { problem: "Leave the amount blank for a full heal, or give one above 0." };
+    const name = { heal: amount > 0 ? `Heal ${amount}` : "Full heal", hurt: `Hurt ${amount}`, refill: "Refill the clip",
+      reset_cooldowns: "Ready gadgets", give: `Give ${amount} ${RESOURCES[value("b-resource")]}` }[action];
+    const args = { action, ...(amount > 0 && action !== "refill" && action !== "reset_cooldowns" ? { amount } : {}),
+      ...(action === "give" ? { resource: value("b-resource") } : {}) };
+    return { target: "spy", cmd: "action", name, about: name, args };
+  }
+  if (kind === "move") {
+    const move = value("b-move"), other = value("b-spy"), otherName = spies.find(s => s.id === other)?.name;
+    show("b-spy", move !== "shuffle");
+    if (move === "shuffle" && target) return { problem: ONLY.everyone };
+    if (move === "shuffle") return { target: "spy", only: "everyone", cmd: "shuffle", name: "Shuffle", about: "Shuffle among themselves", args: {} };
+    if (!other) return { problem: "Pick a living spy to move to." };
+    if (move === "swap" && target === null) return { problem: ONLY.spy };
+    if (other === target) return { problem: "Pick a different spy than the target." };
+    return move === "teleport"
+      ? { target: "spy", cmd: "teleport", name: `Teleport to ${otherName}`, about: `Next to ${otherName}`, args: { to: other } }
+      : { target: "spy", only: "spy", cmd: "swap_places", name: `Swap with ${otherName}`, about: `Trade places with ${otherName}`, args: { with: other } };
+  }
+  const setting = BALANCE[value("b-setting")], agent = value("b-agent");
+  const custom = value("b-setting") === "custom";
+  show("b-table", custom);
+  show("b-field", custom);
+  show("b-agent", !setting.everyone);
+  if (!(amount >= 0)) return { problem: "Give a multiplier." };
+  if (custom && !value("b-table") && !value("b-field")) return { problem: "Name a table or a field (* matches anything)." };
+  const args = custom ? { table: value("b-table") || "*", field: value("b-field") || "*" } : { ...setting.args };
+  const who = setting.everyone || !agent ? "every agent" : agent;
+  if (!setting.everyone && agent) args.agent = agent;
+  const what = custom ? [value("b-table"), value("b-field")].filter(Boolean).join(" ") : setting.name.toLowerCase();
+  return { target: null, cmd: "balance", name: `${who === "every agent" ? "All" : agent} ${what} × ${amount}`,
+    about: `${what} × ${amount} for ${who}${forTime}`, args: { ...args, multiply: amount, ...timed } };
+}
+
+function updateBuilder() {
+  const directive = built();
+  const whom = kind === "balance" ? "" : ` · on ${target ? targetName : "everyone"}`;
+  $("summary").textContent = directive.problem || directive.about + whom;
+  $("build-run").disabled = !!directive.problem || pending.has($("build-run"));
+  $("build-save").disabled = !!directive.problem;
+  renderTarget();
+}
+
+$("build-run").onclick = () => {
+  const directive = built();
+  if (!directive.problem) run({ ...directive, key: "custom" }, $("build-run"));
+};
+$("build-save").onclick = () => {
+  const directive = built();
+  if (directive.problem || !saved) return;
+  const name = $("save-name").value.trim() || directive.name;
+  const slug = name.toLowerCase().replace(/[^a-z0-9]+/g, "") || "mine";
+  const key = "my" + slug + (saved.some(d => d.key === "my" + slug) ? saved.length : "");
+  saveDirectives([...saved, { ...directive, key, name }], `Saved “${name}” under Yours`);
+  $("save-name").value = "";
+};
+$("open-builder").onclick = () => { $("quick").hidden = true; $("builder").hidden = false; $("open-builder").hidden = true; renderBuilder(); };
+$("close-builder").onclick = () => { $("quick").hidden = false; $("builder").hidden = true; $("open-builder").hidden = false; renderTarget(); };
+
+/* Running + activity */
+function describe(effect) {
+  const known = effectName(effect.id);
+  if (known) return known;
+  if (effect.kind === "balance") {
+    const r = effect.request || {};
+    const setting = Object.values(BALANCE).find(b => b.args && b.args.field === r.field && b.args.table === r.table);
+    const what = setting ? setting.name : [r.table, r.row, r.field].filter(Boolean).join(" ");
+    return `${what} × ${r.multiply ?? r.value ?? r.add}`;
+  }
+  const stat = STATS[effect.stat]?.name || effect.stat;
+  return effect.value !== undefined ? `${stat} set to ${effect.value}` : `${stat} × ${effect.multiply}`;
+}
+
+function whom(effect) {
+  if (effect.kind === "balance") return effect.request?.agent || "every agent";
+  const t = effect.target || {};
+  if (t.all) return "everyone";
+  if (t.agent) return "every " + t.agent;
+  return spies.find(s => s.id === t.player)?.name || t.player;
+}
+
+function renderRunning(effects) {
+  $("running-empty").hidden = effects.length > 0;
+  $("end-all").hidden = effects.length < 2;
+  keyed($("running"), effects.map(effect => ({ ...effect, key: effect.id })), (li, effect) => {
+    const end = li.querySelector("button");
+    if (!li.firstElementChild.matches("span")) {
+      li.prepend(document.createElement("span"), document.createElement("span"));
+      end.textContent = "End now";
+    }
+    const [what, time] = li.children;
+    time.className = "time";
+    setHTML(what, `${html(describe(effect))} <span class="muted">on ${html(whom(effect))}</span>`);
+    time.textContent = effect.seconds_left != null ? clock(Math.max(0, effect.seconds_left)) : "until map change";
+    end.onclick = () => run({ key: "end", words: `Ended ${describe(effect)} on ${whom(effect)}`, target: null, cmd: "clear", args: { id: effect.id } }, end);
+  });
+}
+$("end-all").onclick = () => run({ key: "end", words: "Ended everything running", target: null, cmd: "clear", args: { all: true } }, $("end-all"));
+
+function renderActivity() {
+  $("activity-empty").hidden = activity.length > 0;
+  $("activity").replaceChildren(...activity.map(entry => {
+    const li = document.createElement("li");
+    li.innerHTML = `<span class="time">${entry.at.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false })}</span>
+      <span class="${entry.error ? "error" : ""}">${html(entry.text)}</span>`;
+    return li;
+  }));
+}
+
+/* Polling */
+let refreshing = false;
+async function refresh() {
+  if (refreshing) return;
+  refreshing = true;
+  try {
+    const [status, players, effects] = await Promise.all([call("status"), call("players"), call("effects")]);
+    spies = players;
+    $("offline").hidden = true;
+    renderStatus(status);
+    renderSpies();
+    renderTarget();
+    renderRunning(effects);
+    if (!$("builder").hidden) {
+      if (kind === "move") {
+        const keep = value("b-spy");
+        $("b-spy").replaceChildren(...Object.entries(spyOptions()).map(([v, t]) => option(v, t)));
+        if (keep) $("b-spy").value = keep;
+      }
+      updateBuilder();
+    }
+    if (!saved) {
+      saved = await call("presets");
+      renderQuick();
+    }
+  } catch {
+    $("offline").hidden = false;
+  } finally {
+    refreshing = false;
+  }
+}
+
+/* Profiles: files in the server's HotProfiles folder. `apply` switches to one for good. */
+let profiles = [], catalog = null, editing = null, runningProfile = "";
+const PROFILE_NAME = /^[A-Za-z0-9_-]{1,64}$/;
+
+function checkProfile(profile) {
+  if (!profile || !Array.isArray(profile.overrides)) return "it has no overrides list";
+  const bad = profile.overrides.findIndex(e => !e || typeof e.table !== "string" || typeof e.row !== "string"
+    || typeof e.field !== "string" || e.value === undefined || e.value === null);
+  return bad < 0 ? "" : `override ${bad + 1} needs a table, row, field and value`;
+}
+
+async function loadProfiles() {
+  profiles = await Promise.all((await call("profiles")).map(async name => {
+    try {
+      const profile = await request("/profiles/" + name);
+      const problem = checkProfile(profile);
+      return { name, title: String(profile.profileName || name), note: String(profile.note || ""), count: problem ? 0 : profile.overrides.length, problem };
+    } catch (error) {
+      return { name, title: name, note: "", count: 0, problem: "it isn't valid JSON: " + error.message };
+    }
+  }));
+  renderProfiles();
+}
+
+function renderProfiles() {
+  $("profiles-empty").hidden = profiles.length > 0;
+  $("profile-list").replaceChildren(...profiles.map(profile => {
+    const li = document.createElement("li");
+    const running = profile.title === runningProfile;
+    li.innerHTML = `<div><b>${html(profile.title)}</b>${running ? '<span class="badge">running</span>' : ""}
+      <span class="muted"> · ${html(profile.name)}.json · ${profile.count} settings</span>
+      ${profile.problem ? `<p class="note problem">Can't be used: ${html(profile.problem)}</p>` : profile.note ? `<p class="note">${html(profile.note)}</p>` : ""}</div>`;
+    const actions = document.createElement("div");
+    actions.className = "actions";
+    const action = (label, onclick, disabled) => {
+      const button = document.createElement("button");
+      button.textContent = label;
+      button.disabled = !!disabled;
+      button.onclick = () => onclick(button);
+      actions.append(button);
+    };
+    action(running ? "Apply again" : "Switch to it", button => {
+      if (confirm(`${running ? "Apply" : "Switch the server to"} ${profile.title} for good? Timed balance directives stay on top of it.`))
+        run({ key: "profile", words: `Switched to ${profile.title}`, target: null, cmd: "apply", args: { profile: profile.name } }, button);
+    }, profile.problem);
+    action("Edit", async () => openEditor(profile.name, await request("/profiles/" + profile.name)), profile.problem);
+    action("Download", () => Object.assign(document.createElement("a"), { href: "/profiles/" + profile.name, download: profile.name + ".json" }).click());
+    action("Rename", () => {
+      const to = prompt(`New file name for ${profile.name}.json (letters, digits, - and _):`, profile.name);
+      if (to && to !== profile.name) changeProfile(`${profile.name}/rename/${to}`, to, `Renamed ${profile.name} to ${to}`);
+    });
+    action("Delete", () => {
+      if (confirm(`Delete ${profile.name}.json? The server keeps running what it runs now.`))
+        changeProfile(`${profile.name}/delete`, profile.name, `Deleted ${profile.name}`);
+    });
+    li.append(actions);
+    return li;
+  }));
+}
+
+// name is the file name the change creates or touches, checked before anything is sent.
+async function changeProfile(path, name, message, body = {}) {
+  if (!PROFILE_NAME.test(name)) return report(`“${name}” isn't a valid file name: use letters, digits, - and _`, true);
+  try {
+    await request("/profiles/" + path, body);
+    report(message);
+    await loadProfiles();
+    return true;
+  } catch (error) {
+    report(`Couldn't change ${name}: ${error.message}`, true);
+  }
+}
+
+// Saving under a name that exists replaces that file, after asking.
+async function saveProfile(name, profile, message) {
+  const existing = profiles.find(p => p.name.toLowerCase() === name.toLowerCase());
+  if (existing && !confirm(`${existing.name}.json already exists. Replace it?`)) return;
+  return changeProfile(name, name, message, profile);
+}
+
+$("upload").onchange = async () => {
+  const file = $("upload").files[0];
+  $("upload").value = "";
+  if (!file) return;
+  let profile;
+  try {
+    profile = JSON.parse(await file.text());
+  } catch (error) {
+    return report(`${file.name} isn't valid JSON: ${error.message}`, true);
+  }
+  const problem = checkProfile(profile);
+  if (problem) return report(`${file.name} can't be used: ${problem}`, true);
+  const name = file.name.replace(/\.json$/i, "").replace(/[^A-Za-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 64) || "uploaded";
+  saveProfile(name, profile, `Uploaded ${name} (${profile.overrides.length} settings)`);
+};
+
+$("save-current").onclick = async () => {
+  const name = prompt("Save the running profile, without timed directives, as (letters, digits, - and _):", "normal");
+  if (name) saveProfile(name, await request("/profiles/@current"), `Saved the running profile as ${name}`);
+};
+
+$("new-profile").onclick = () => openEditor(null, {
+  format: "DeceiveCommunityBalanceProfile", schemaVersion: 1, profileName: "New profile",
+  note: "Any setting not listed here stays at its packaged default.", overrides: [],
+});
+
+/* Profile editor: every setting from the game's template in a tree, with the profile's values on top.
+   Agent, weapon, passive and expertise names come from EnoPM's Briefcase (MIT): name, then Weapons, Passives
+   and Expertises, each as Base, Mod1, Mod2. */
+const GAME_NAMES = {
+  Ace: ["Ace", "Queen of Diamond", "King of Diamond", "Jack of Diamond", "Diamond's Bet", "Crippling Shot", "Neutralizing Shot", "Queen's Gaze", "Heat Vision", "Big Blind"],
+  Cavaliere: ["Cavalière", "Dragoons", "Hydras", "Wyverns", "Tiger's Leap", "Maximum Velocity", "Baleful Blow", "Investigation", "Redemption", "It's a Setup"],
+  Chavez: ["Chavez", "Sentinel", "Vigilante", "Duke", "Tough Luck", "Tough as Nails", "Endurance Training", "Hard boiled", "Return to Sender", "All Star"],
+  Hans: ["Hans", "The Hook", "The Jab", "The Uppercut", "Dreadful Presence", "Fear Projection", "Energy Syphon", "Incapacitor Orb", "Shock Ray", "Static Cage"],
+  Larcin: ["Larcin", "Silence", "Violence", "Cadence", "Merci beaucoup!", "Souffre-douleur", "Pickpocket", "Adieu", "Grande Finale", "Tour du Monde"],
+  Octo: ["Octo", "Pulpo", "Nautilo", "Calamari", "Big Investment", "Edging your bets", "Jackpot", "Cashing Out", "On The House", "Make 'em Fold"],
+  Sasori: ["Sasori", "Ame & Kage", "Hyō & Hanei", "Yuki & Hikari", "Poison Sense", "Give And Take", "Down With The Sickness", "Coated Weaponry", "Poison Vials", "Noxious Gas"],
+  Socialite: ["Red", "Heartbreaker", "Jack of Heart", "Lovebite", "Makeover", "View To A Kill", "Naughty List", "Succubus' Kiss", "Sweet Embrace", "Love Bomb"],
+  Squire: ["Squire", "Lance", "Trident", "Javelin", "Always Ready", "Sixth Sense", "Aegis Cover", "Eyes on the Prize", "Under Pressure", "Danger Sense"],
+  Vigil: ["Vigil", "Caliburn", "Galatine", "Arondight", "Pocket Sonar", "Proximity Mine", "EMF Jammer", "Smoke Launcher", "Sparks Discharger", "Tactical GCG"],
+  Xiu: ["Madame Xiu", "Zhulong", "Longshen", "Xuanwu", "Viper's Knowledge", "Krait's Instinct", "Mamba's Hunch", "Cobra's Deceit", "Python's Ruse", "Serpent's Bluff"],
+  Yumi: ["Yu-Mi", "Tactical Slingshot", "Heavy Longshot", "Experimental Splitshot", "Quick fix", "Energy Catalyst", "Booby Traps", "EMP Blast", "Medi-Field", "NANO Storm"],
+};
+const GEAR = ["Weapons", "Passives", "Expertises"];
+const GADGETS = { BouncingMat: "Bouncing Mat", Drone: "Drone", DEye: "Digital Eye", AutoTurret: "Auto Turret", Turret: "Auto Turret",
+  GooPod: "Goo Pod", HackTrap: "Hack Trap", Scrambler: "Scrambler", Tripwire: "Tripwire", UmbrellaShield: "Umbrella Shield", SpyGlass: "Spyglass" };
+const SHARED = { DT_SpyShared_HealthPool: "Health pools", DT_SpyShared_ActiveCooldown: "Expertise cooldowns",
+  DT_SpyShared_StatusEffectsBalancing: "Status effects" };
+const keyOf = e => `${e.table}|${e.row}|${e.field}`;
+const valueOf = e => editing.values.has(keyOf(e)) ? editing.values.get(keyOf(e)) : e.value;
+const changed = e => valueOf(e) !== e.value;
+
+function humanize(name) {
+  const behavior = name.match(/^DamageBehaviors\[BehaviorName=(\w+)\]\.(\w+)$/);
+  if (behavior) return `${humanize(behavior[2])} (${humanize(behavior[1])})`;
+  return name.replace(/_/g, " ").replace(/([a-z0-9])([A-Z])/g, "$1 $2").replace(/([A-Z])([A-Z][a-z])/g, "$1 $2").replace("Maxium", "Maximum");
+}
+
+// Where a setting sits in the tree: Characters > agent > Weapons/Passives/Expertises > item, Gadgets > gadget, or Game > group.
+function pathOf(e) {
+  const prefix = e.row.split("_")[0];
+  const agent = AGENTS.find(a => a.toLowerCase() === prefix.toLowerCase());
+  if (agent) {
+    const gear = /Passive/i.test(e.row + e.table) ? "Passives" : /Active/i.test(e.row + e.table) ? "Expertises"
+      : /Weapon|Projectile|Dart|Melee/i.test(e.row) ? "Weapons" : "Other";
+    const variant = ["Base", "Mod1", "Mod2"].findIndex(v => e.row.includes("_" + v));
+    const names = GAME_NAMES[agent];
+    const item = gear !== "Other" && variant >= 0 ? names[1 + GEAR.indexOf(gear) * 3 + variant] : humanize(e.row.slice(prefix.length + 1));
+    return ["Characters", names[0], gear, item];
+  }
+  if (e.table === "DT_Gadgets_Balancing" || GADGETS[prefix]) return ["Gadgets", GADGETS[prefix] || humanize(prefix)];
+  if (SHARED[e.table]) return ["Game", SHARED[e.table]];
+  if (/Guard$/.test(prefix)) return ["Game", "Guards", humanize(prefix)];
+  return ["Game", "Other"];
+}
+
+let tree, nodes;
+function buildTree() {
+  tree = { path: [], children: new Map(), entries: [] };
+  nodes = new Map();
+  for (const e of catalog) {
+    e.path = pathOf(e);
+    let node = tree;
+    e.path.forEach((label, depth) => {
+      if (!node.children.has(label)) {
+        const child = { path: e.path.slice(0, depth + 1), children: new Map(), entries: [] };
+        node.children.set(label, child);
+        nodes.set(child.path.join("/"), child);
+      }
+      node = node.children.get(label);
+      node.entries.push(e);
+    });
+  }
+}
+
+async function openEditor(name, profile) {
+  if (!catalog) {
+    catalog = (await request("/profiles/@defaults")).overrides;
+    buildTree();
+  }
+  editing = { name, profile, dirty: false, values: new Map(profile.overrides.map(e => [keyOf(e), e.value])), open: new Set(["Characters"]) };
+  const first = catalog.find(changed) || catalog.find(e => e.path[0] === "Characters");
+  first.path.slice(0, 2).forEach((_, i) => editing.open.add(first.path.slice(0, i + 1).join("/")));
+  editing.node = first.path.slice(0, 2).join("/");
+  $("e-file").value = name || "new-profile";
+  $("e-name").value = profile.profileName || "";
+  $("e-search").value = "";
+  $("e-changed").checked = false;
+  $("profile-index").hidden = true;
+  $("editor").hidden = false;
+  renderTree();
+  renderPane();
+}
+
+function renderTree() {
+  const items = [];
+  const walk = (node, depth) => {
+    for (const child of node.children.values()) {
+      const key = child.path.join("/"), open = editing.open.has(key), leaf = !child.children.size;
+      const edits = child.entries.filter(changed).length;
+      items.push(`<li><button class="node${depth ? "" : " top"}${key === editing.node ? " selected" : ""}" data-key="${html(key)}"
+        style="--depth:${depth}"${leaf ? "" : ` aria-expanded="${open}"`}><span class="chevron">${leaf ? "" : open ? "▾" : "▸"}</span>
+        <span>${html(child.path[depth])}</span><span class="count${edits ? " changed" : ""}">${edits ? `${edits} changed` : child.entries.length}</span></button></li>`);
+      if (open) walk(child, depth + 1);
+    }
+  };
+  walk(tree, 0);
+  $("e-tree").innerHTML = `<ul>${items.join("")}</ul>`;
+}
+
+$("e-tree").onclick = event => {
+  const key = event.target.closest(".node")?.dataset.key;
+  if (!key) return;
+  const node = nodes.get(key);
+  if (node.children.size && (editing.node === key || node.path.length === 1)) {
+    if (editing.open.has(key)) editing.open.delete(key); else editing.open.add(key);
+  } else {
+    editing.open.add(key);
+  }
+  if (node.path.length > 1) editing.node = key;
+  $("e-search").value = "";
+  renderTree();
+  renderPane();
+};
+
+function renderPane() {
+  const search = $("e-search").value.trim().toLowerCase();
+  const node = nodes.get(editing.node);
+  let entries = search
+    ? catalog.filter(e => `${e.path.join(" ")} ${humanize(e.field)} ${e.info || ""}`.toLowerCase().includes(search))
+    : node.entries;
+  if ($("e-changed").checked) entries = entries.filter(changed);
+  $("e-title").textContent = search ? `Settings matching “${search}”` : node.path.slice(1).join(" › ");
+  const depth = search ? 0 : node.path.length, shown = entries.slice(0, 300), rows = [];
+  let group = null;
+  for (const e of shown) {
+    const heading = e.path.slice(depth).join(" › ");
+    if (heading && heading !== group) {
+      const tr = document.createElement("tr");
+      tr.className = "group";
+      tr.innerHTML = `<td colspan="6">${html(heading)}</td>`;
+      rows.push(tr);
+    }
+    group = heading;
+    rows.push(settingRow(e));
+  }
+  $("e-rows").replaceChildren(...rows);
+  $("e-more").textContent = entries.length > shown.length ? `Showing 300 of ${entries.length}; search or pick a smaller section.`
+    : entries.length ? "" : $("e-changed").checked ? "Nothing changed here yet." : "No settings match.";
+  $("e-count").textContent = `${catalog.filter(changed).length} changed from the game's defaults`;
+}
+
+function delta(e) {
+  const value = valueOf(e);
+  if (!changed(e)) return "";
+  if (typeof value !== "number" || !e.value) return "changed";
+  const percent = Math.round((value - e.value) / Math.abs(e.value) * 100);
+  return `${percent > 0 ? "+" : ""}${percent}%`;
+}
+
+function settingRow(e) {
+  const tr = document.createElement("tr");
+  const numeric = typeof e.value === "number", flag = typeof e.value === "boolean";
+  const [low, high] = (e.allowedRange || "").split(" to ").map(Number);
+  const info = (e.info || "").split(/(?<=\.)\s/)[0];
+  tr.className = changed(e) ? "changed" : "";
+  tr.innerHTML = `<td title="${html(e.info || "")}">${html(humanize(e.field))}<span class="info">${html(info)}</span></td>
+    <td>${flag ? "<select><option>true</option><option>false</option></select>"
+      : `<input ${numeric ? `type="number" step="any"${e.allowedRange ? ` min="${low}" max="${high}"` : ""}` : ""}>`}</td>
+    <td class="delta"></td><td class="muted">${html(e.value)}</td><td class="muted">${html(e.allowedRange || "")}</td>
+    <td><button class="link reset">Reset</button></td>`;
+  const input = tr.querySelector("input, select");
+  input.setAttribute("aria-label", `${humanize(e.field)}, ${e.path.slice(1).join(" ")}`);
+  input.value = String(valueOf(e));
+  tr.querySelector(".delta").textContent = delta(e);
+  const set = value => {
+    if (value === e.value) editing.values.delete(keyOf(e)); else editing.values.set(keyOf(e), value);
+    editing.dirty = true;
+    input.value = String(valueOf(e));
+    tr.className = changed(e) ? "changed" : "";
+    tr.querySelector(".delta").textContent = delta(e);
+    $("e-count").textContent = `${catalog.filter(changed).length} changed from the game's defaults`;
+    renderTree();
+  };
+  input.onchange = () => {
+    const number = parseFloat(input.value);
+    if (flag) return set(input.value === "true");
+    if (!numeric) return set(input.value);
+    if (isNaN(number)) return set(valueOf(e));
+    set(e.allowedRange ? Math.min(high, Math.max(low, number)) : number);
+  };
+  tr.querySelector(".reset").onclick = () => set(e.value);
+  return tr;
+}
+
+$("e-search").oninput = renderPane;
+for (const id of ["e-file", "e-name"]) $(id).oninput = () => { editing.dirty = true; };
+$("e-changed").oninput = renderPane;
+
+$("e-save").onclick = async () => {
+  const name = $("e-file").value.trim();
+  const known = new Set(catalog.map(keyOf));
+  const profile = {
+    ...editing.profile,
+    profileName: $("e-name").value.trim() || name,
+    overrides: [
+      ...catalog.filter(changed).map(e => ({ table: e.table, row: e.row, field: e.field, value: valueOf(e) })),
+      ...editing.profile.overrides.filter(e => !known.has(keyOf(e))),
+    ],
+  };
+  const running = profiles.find(p => p.name.toLowerCase() === name.toLowerCase())?.title === runningProfile;
+  const message = `Saved ${name}` + (running ? "; switch to it again to use the changes" : "");
+  const done = name === editing.name ? await changeProfile(name, name, message, profile) : await saveProfile(name, profile, message);
+  if (done) Object.assign(editing, { name, profile, dirty: false });
+};
+
+$("e-close").onclick = () => {
+  if (editing.dirty && !confirm("Leave without saving your changes?")) return;
+  $("editor").hidden = true;
+  $("profile-index").hidden = false;
+};
+
+function showScreen(profilesScreen) {
+  $("match-screen").hidden = profilesScreen;
+  $("profiles-screen").hidden = !profilesScreen;
+  $("show-match").setAttribute("aria-pressed", String(!profilesScreen));
+  $("show-profiles").setAttribute("aria-pressed", String(profilesScreen));
+  if (profilesScreen) loadProfiles();
+}
+$("show-match").onclick = () => showScreen(false);
+$("show-profiles").onclick = () => showScreen(true);
+
+$("hop").onclick = () => {
+  const map = $("hop-map").value;
+  if (map && confirm(`Hop this match to ${mapName(map)}? Everyone reconnects; it takes about 15 seconds.`))
+    run({ key: "hop", name: `Hop to ${mapName(map)}`, target: null, cmd: "hop", args: { map } }, $("hop"));
+};
+
+renderActivity();
+renderQuick();
+refresh();
+setInterval(() => { if (!document.hidden) refresh(); }, 2000);
+</script>
+</body>
+</html>

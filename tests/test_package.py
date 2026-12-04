@@ -10,6 +10,13 @@ from package import build, install  # noqa: E402
 
 
 class PackageTest(unittest.TestCase):
+    def test_shipped_lua_compiles(self):
+        from lupa import lua54
+        compile_error = lua54.LuaRuntime().eval("function(source, name) return select(2, load(source, '=' .. name)) end")
+        for script in (Path(__file__).resolve().parent.parent / "mod").rglob("*.lua"):
+            with self.subTest(script=script.name):
+                self.assertIsNone(compile_error(script.read_text(encoding="utf-8"), script.name))
+
     def test_build_and_install_enable_the_mod_like_briefcase(self):
         folder = Path(tempfile.mkdtemp())
         archive = build("1.2.3", "someone/dihotbalance", folder / "dist")

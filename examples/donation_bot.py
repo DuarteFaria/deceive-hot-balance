@@ -1,7 +1,7 @@
 """Example: turn stream donations into mid-match effects.
 
-Call on_donation() from your donation platform's webhook or socket handler. To try it by hand,
-with `dihotbalance serve` running:
+Call on_donation() from your donation platform's webhook or socket handler. It talks to the API
+in the game server, so the server must be running. To try it by hand:
 
     python examples/donation_bot.py 10 SomePlayer
 """
@@ -10,7 +10,7 @@ import sys
 
 from dihotbalance import Client, ModError
 
-client = Client("http://127.0.0.1:8787")
+client = Client()
 
 # The highest tier the amount (in €) reaches runs, on the player the donor named.
 TIERS = [

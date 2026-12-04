@@ -16,7 +16,16 @@ The server needs a community balance profile; Briefcase always creates one. Prof
 
 ## Use
 
-Install the companion on the server machine:
+**Host panel:** while the server runs, open http://127.0.0.1:8790 on the server machine. Nothing else to install.
+
+- Pick a target on the left (a spy, or Everyone), then click a directive: Help, Hinder, Chaos (always everyone) or Match (ignores the target). Each run is confirmed with who it reached, and Running lists what's active, with End now.
+- **All directives** builds anything else: an effect, an action (heal, hurt, refill, ready gadgets, give), a move (teleport, swap, shuffle) or a balance change for an agent. Run it once, or save it as a directive under Yours. Saved directives live in `Data/presets.json` (commands `presets` and `save_presets list=[...]`).
+- The top line shows the map, phase, terminals and clock, and hops the match to another map.
+- **Profiles** lists the balance profiles in `HotProfiles`: switch to one, upload, download, rename or delete them, save the running profile, or edit one setting by setting in a tree of agents, their weapons, passives and expertises, gadgets and shared systems.
+
+**HTTP API:** the same server answers `POST http://127.0.0.1:8790/v1/<command>` with the arguments as JSON, on this machine only. Read-only commands (`status`, `players`, `effects`, `weapons`, `snapshot`, `profiles`, `presets`) also answer `GET`. Replies are `{"ok": true, "result": ...}` or `{"ok": false, "error": "..."}`.
+
+**Companion** (CLI and Python client), on the server machine:
 
 ```powershell
 python -m pip install "git+https://github.com/DuarteFaria/deceive-hot-balance#subdirectory=companion"
@@ -25,12 +34,10 @@ python -m pip install "git+https://github.com/DuarteFaria/deceive-hot-balance#su
 | How | Example |
 |---|---|
 | CLI | `python -m dihotbalance effect player=SomePlayer stat=max_health value=200 duration=60` |
-| HTTP | `python -m dihotbalance serve`, then `POST http://127.0.0.1:8787/v1/<command>` with the arguments as JSON |
-| Python | `Client("http://127.0.0.1:8787").balance(agent="Ace", field="*.Damage", multiply=0.8, duration=180)` |
+| Python | `Client().balance(agent="Ace", field="*.Damage", multiply=0.8, duration=180)` |
 
-- The companion finds the Briefcase server that has the mod. If there are several, pass `--server <id or folder>`.
-- Replies are `{"ok": true, "result": ...}` or `{"ok": false, "error": "..."}`.
-- `serve --host 0.0.0.0 --token <secret>` opens the API to other machines. It is plain HTTP, so keep it on `127.0.0.1` or put a TLS proxy in front.
+- The CLI finds the Briefcase server that has the mod. If there are several, pass `--server <id or folder>`.
+- `python -m dihotbalance serve --host 0.0.0.0 --token <secret>` serves the API to other machines on port 8791. It is plain HTTP, so put a TLS proxy in front.
 - [examples/donation_bot.py](examples/donation_bot.py) maps donation amounts to effects.
 
 ## Commands
@@ -106,7 +113,8 @@ Not carried over:
 
 - `balance` rewrites the active profile, makes the game reload it and pushes it to every player. While changes are active the original is kept in `Data/base-profile.json`, and it's restored when they end, on map change, or after a crash.
 - Player effects edit that player's objects on the server and keep them in place through respawns and revives.
-- The mod and the companion talk through `Data/commands.jsonl` and `Data/results.jsonl` in the mod folder.
+- The panel and the companion talk to the Lua mod through `Data/commands.jsonl` and `Data/results.jsonl` in the mod folder.
+- The panel is `dlls/main.dll`, built from `native/main.c` with the page in `native/panel.html`. UE4SS loads it, finds no `start_mod`, logs a warning and unloads it; the DLL pins itself first so it keeps serving. It never calls into the game: only sockets and those two files. It logs to `Data/panel.log`.
 - After a game update, check that offset `0x938` in `main.lua` is still `ADeceiveIncPlayerController`'s profile-sent flag.
 
 ## Develop
@@ -118,10 +126,15 @@ python scripts/package.py 0.1.2 --repo DuarteFaria/deceive-hot-balance --install
 powershell -File scripts\live-test.ps1 -Player <name> [-Only 2,9]       # guided in-match test
 ```
 
-Briefcase only installs packages with a UE4SS C++ mod, so the package ships an empty `dlls/main.dll`, built from `native/main.c`. UE4SS logs that it has no `start_mod` and runs the Lua mod as usual. Build it from a Visual Studio developer prompt:
+Build the panel DLL from a Visual Studio developer prompt (the panel tests skip without it):
 
 ```bat
-cl /nologo /LD /O2 native\main.c /Fe:mod\ue4ss\Mods\dihotbalance\dlls\main.dll /link /NOIMPLIB /NOEXP
+rc /nologo /fo native\panel.res native\panel.rc
+cl /nologo /LD /O2 native\main.c native\panel.res /Fe:mod\ue4ss\Mods\dihotbalance\dlls\main.dll /link /NOIMPLIB /NOEXP
 ```
 
 Pushing a `v*` tag runs the tests, builds the DLL and publishes the release.
+
+## Credits
+
+The agent, weapon, passive and expertise names in the profile editor come from [Briefcase](https://github.com/EnoPM) by EnoPM (MIT License, Copyright (c) 2026 EnoPM).

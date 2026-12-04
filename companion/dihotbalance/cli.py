@@ -21,7 +21,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("command", help="serve, profiles, or a mod command such as status, players, effect")
     parser.add_argument("args", nargs="*", help="key=value arguments; values are parsed as JSON when they can be")
     parser.add_argument("--host", default="127.0.0.1", help="serve: address to listen on")
-    parser.add_argument("--port", type=int, default=8787, help="serve: port to listen on")
+    parser.add_argument("--port", type=int, default=8791, help="serve: port to listen on (8790 is the panel in the game server)")
     parser.add_argument("--token", help="serve: require 'Authorization: Bearer <token>'")
     options = parser.parse_args(argv)
 

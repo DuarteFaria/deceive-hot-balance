@@ -17,7 +17,8 @@ from dihotbalance.server import make_server  # noqa: E402
 
 
 class FakeMod(threading.Thread):
-    """Answers requests the way the game-side mod does: echo for "echo", an error for anything else."""
+    """Answers requests the way the game-side mod does: echo for "echo", an error for anything else.
+    Like the mod, it decodes arguments sent as text (by the panel's server) on their own."""
 
     def __init__(self, data: Path):
         super().__init__(daemon=True)
@@ -33,8 +34,16 @@ class FakeMod(threading.Thread):
             for line in lines:
                 offset += len(line)
                 request = json.loads(line)
-                reply = {"rid": request["rid"], "ok": request["cmd"] == "echo"}
-                reply |= {"result": request["args"]} if reply["ok"] else {"error": "unknown command"}
+                try:
+                    args = json.loads(request["args_text"]) if "args_text" in request else request["args"]
+                except ValueError:
+                    args = None
+                if not isinstance(args, dict):
+                    reply = {"rid": request["rid"], "ok": False, "error": "arguments must be a JSON object"}
+                elif request["cmd"] == "echo":
+                    reply = {"rid": request["rid"], "ok": True, "result": args}
+                else:
+                    reply = {"rid": request["rid"], "ok": False, "error": "unknown command"}
                 with (self.data / "results.jsonl").open("a") as results:
                     results.write(json.dumps(reply) + "\n")
             time.sleep(0.01)

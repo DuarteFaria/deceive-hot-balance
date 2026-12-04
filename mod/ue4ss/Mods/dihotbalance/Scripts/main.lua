@@ -411,18 +411,6 @@ end
 
 local commands = {}
 
-function commands.status()
-    local state = FindFirstOf("DeceiveIncGameStateBase")
-    return {
-        map = state:IsValid() and name_of(state:GetOuter():GetOuter()) or nil,
-        ruleset = state:IsValid() and state.CurrentRuleset or nil,
-        time_left = state:IsValid() and state:GetCurrentPhaseTimeLeftInSeconds() or nil,
-        profile = loaded.profileName,
-        profile_path = ACTIVE,
-        effects = #effects,
-    }
-end
-
 function commands.players(args)
     local tools = args.detail and tools_by_owner()
     local revive_class = class("/Script/DeceiveInc.ReviveSpyConditionComponent")
@@ -543,7 +531,7 @@ local actions = {}
 
 function actions.heal(spy, _, args)
     local health = health_of(spy.object)
-    if health.bIsDead then return end
+    if health.bIsDead then return false end
     if args.amount then health:Heal(args.amount) else health:FullHeal() end
 end
 
@@ -551,7 +539,7 @@ end
 -- HealthInfo that the damage path updates.
 function actions.hurt(spy, _, args)
     local health = health_of(spy.object)
-    if health.bIsDead then return end
+    if health.bIsDead then return false end
     local statics = StaticFindObject("/Script/Engine.Default__GameplayStatics")
     statics:ApplyDamage(spy.object, math.min(args.amount, health.Health - 1), nil, nil, nil)
     return { health = health.Health }
@@ -786,6 +774,21 @@ local function snapshot()
 end
 
 function commands.snapshot() return snapshot() end
+
+function commands.status()
+    local state, match = FindFirstOf("DeceiveIncGameStateBase"), match_state()
+    return {
+        map = state:IsValid() and map_name(state) or nil,
+        ruleset = state:IsValid() and state.CurrentRuleset or nil,
+        time_left = state:IsValid() and state:GetCurrentPhaseTimeLeftInSeconds() or nil,
+        phase = match:IsValid() and PHASES[match.GamePhase] or nil,
+        terminals = match:IsValid() and match:GetVaultTerminalUnlockedCount() or nil,
+        terminals_needed = match:IsValid() and match:GetVaultTerminalUnlockedRequirementCount() or nil,
+        profile = loaded.profileName,
+        profile_path = ACTIVE,
+        effects = #effects,
+    }
+end
 
 -- { map, seamless? }. Seamless travel is off unless asked for: untested in this game.
 function commands.hop(args)
@@ -1092,14 +1095,37 @@ function commands.reload()
     return {}
 end
 
+-- The panel's saved directives: a list of { name, cmd, args, ... } that it reads and replaces whole.
+local PRESETS = DATA .. "presets.json"
+function commands.presets() return json.decode(read(PRESETS) or "[]") end
+
+function commands.save_presets(args)
+    local list, count = args.list, 0
+    if type(list) ~= "table" then fail("give list=[...]") end
+    for _, preset in pairs(list) do
+        count = count + 1
+        if type(preset) ~= "table" or type(preset.name) ~= "string" or type(preset.cmd) ~= "string" or type(preset.args) ~= "table" then
+            fail("every saved directive needs a name, a cmd and args")
+        end
+    end
+    if count ~= #list then fail("list must be a JSON list") end
+    write(PRESETS, json.encode(list))
+    return {}
+end
+
 -- Plumbing --------------------------------------------------------------------------------------
 
 local function handle(line)
     local decoded, request = pcall(json.decode, line)
     if not decoded or type(request) ~= "table" then return log("ignored a malformed request") end
-    local command = commands[request.cmd]
+    local command, args = commands[request.cmd], request.args
     local ok, result = false, "unknown command " .. tostring(request.cmd)
-    if command then ok, result = pcall(command, type(request.args) == "table" and request.args or {}) end
+    -- The panel's server passes the arguments as text, so a broken body can't break the request around it.
+    if type(request.args_text) == "string" then
+        decoded, args = pcall(json.decode, request.args_text)
+        if not decoded or type(args) ~= "table" then command, result = nil, "arguments must be a JSON object" end
+    end
+    if command then ok, result = pcall(command, type(args) == "table" and args or {}) end
     write(RESULTS, json.encode({ rid = request.rid, ok = ok, result = ok and result or nil, error = not ok and tostring(result) or nil }) .. "\n", "ab")
     log(tostring(request.cmd) .. (ok and " -> ok" or " -> " .. tostring(result)))
 end

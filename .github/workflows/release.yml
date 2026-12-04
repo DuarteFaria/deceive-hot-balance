@@ -19,12 +19,13 @@ jobs:
         with:
           python-version: "3.12"
       - uses: ilammy/msvc-dev-cmd@v1
-      - run: pip install lupa && python -m unittest discover -s tests
-      # Briefcase only installs packages with a UE4SS C++ mod; native/main.c is an empty one.
+      # The host panel; Briefcase also only installs packages with a UE4SS C++ mod.
       - shell: cmd
         run: |
           mkdir mod\ue4ss\Mods\dihotbalance\dlls
-          cl /nologo /LD /O2 native\main.c /Fe:mod\ue4ss\Mods\dihotbalance\dlls\main.dll /link /NOIMPLIB /NOEXP
+          rc /nologo /fo native\panel.res native\panel.rc
+          cl /nologo /LD /O2 native\main.c native\panel.res /Fe:mod\ue4ss\Mods\dihotbalance\dlls\main.dll /link /NOIMPLIB /NOEXP
+      - run: pip install lupa && python -m unittest discover -s tests
       - run: python scripts/package.py "${GITHUB_REF_NAME#v}" --repo "$GITHUB_REPOSITORY"
       - run: gh release create "$GITHUB_REF_NAME" dist/* --title "$GITHUB_REF_NAME" --generate-notes
         env:

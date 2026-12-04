@@ -1,6 +1,6 @@
-"""Python client for the companion's HTTP API.
+"""Python client for the HTTP API: the panel's in the game server, or `dihotbalance serve`.
 
-    client = Client("http://127.0.0.1:8787", token="...")
+    client = Client()  # the panel API in the game server; Client(url, token="...") for `dihotbalance serve`
     client.players()
     client.effect(player="SomePlayer", stat="max_health", value=200, duration=60)
 
@@ -15,7 +15,7 @@ from .bridge import ModError
 
 
 class Client:
-    def __init__(self, url: str = "http://127.0.0.1:8787", token: str | None = None, timeout: float = 15):
+    def __init__(self, url: str = "http://127.0.0.1:8790", token: str | None = None, timeout: float = 15):
         self.url = url.rstrip("/")
         self.token = token
         self.timeout = timeout

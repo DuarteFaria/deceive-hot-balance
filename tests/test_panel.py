@@ -41,6 +41,7 @@ class PanelTest(unittest.TestCase):
         (mod_dir / "dlls").mkdir(parents=True)
         (mod_dir / "Data").mkdir()
         (mod_dir / "Data" / "commands.jsonl").write_text("")
+        (mod_dir / "Data" / "config.json").write_text('{"openPanel": false}')
         shutil.copy(DLL, mod_dir / "dlls" / "main.dll")
         cls.mod = FakeMod(mod_dir / "Data")
         cls.mod.start()
@@ -63,6 +64,7 @@ class PanelTest(unittest.TestCase):
         status, kind, page = self.request("GET", "/")
         self.assertEqual((status, kind), (200, "text/html; charset=utf-8"))
         self.assertIn(b"<title>Hot Balance</title>", page)
+        self.assertEqual(self.request("GET", "/ping")[0], 200)
 
     def test_forwards_commands_to_the_mod_like_the_companion(self):
         client = Client("http://127.0.0.1:8790")

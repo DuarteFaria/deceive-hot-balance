@@ -1098,6 +1098,10 @@ renderActivity();
 renderQuick();
 refresh();
 setInterval(() => { if (!document.hidden) refresh(); }, 2000);
+// Tells the server a panel is open, so it doesn't open another one when it restarts.
+const ping = () => fetch("/ping").catch(() => {});
+ping();
+setInterval(ping, 5000);
 </script>
 </body>
 </html>

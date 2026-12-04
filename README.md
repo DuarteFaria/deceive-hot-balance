@@ -16,10 +16,10 @@ The server needs a community balance profile; Briefcase always creates one. Prof
 
 ## Use
 
-**Host panel:** while the server runs, open http://127.0.0.1:8790 on the server machine. Nothing else to install.
+**Host panel:** it opens in your browser when the server starts, at http://127.0.0.1:8790 on the server machine. Nothing else to install. If a panel tab is already open it reconnects by itself and no new one opens. To stop it opening, put `{"openPanel": false}` in the mod's `Data/config.json` (Briefcase keeps that file across updates).
 
 - Pick a target on the left (a spy, or Everyone), then click a directive: Help, Hinder, Chaos (always everyone) or Match (ignores the target). Each run is confirmed with who it reached, and Running lists what's active, with End now.
-- **All directives** builds anything else: an effect, an action (heal, hurt, refill, ready gadgets, give), a move (teleport, swap, shuffle) or a balance change for an agent. Run it once, or save it as a directive under Yours. Saved directives live in `Data/presets.json` (commands `presets` and `save_presets list=[...]`).
+- **Create a directive** builds anything else: an effect, an action (heal, hurt, refill, ready gadgets, give), a move (teleport, swap, shuffle) or a balance change for an agent. Run it once, or save it as a directive under Yours. Saved directives live in `HotDirectives.json` next to `HotProfiles` (commands `presets` and `save_presets list=[...]`).
 - The top line shows the map, phase, terminals and clock, and hops the match to another map.
 - **Profiles** lists the balance profiles in `HotProfiles`: switch to one, upload, download, rename or delete them, save the running profile, or edit one setting by setting in a tree of agents, their weapons, passives and expertises, gadgets and shared systems.
 

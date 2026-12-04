@@ -1095,8 +1095,9 @@ function commands.reload()
     return {}
 end
 
--- The panel's saved directives: a list of { name, cmd, args, ... } that it reads and replaces whole.
-local PRESETS = DATA .. "presets.json"
+-- The panel's saved directives: a list of { name, cmd, args, ... } that it reads and replaces whole. They live
+-- next to HotProfiles, because Briefcase replaces the mod folder (Data included) when it updates the mod.
+local PRESETS = instance .. "/HotDirectives.json"
 function commands.presets() return json.decode(read(PRESETS) or "[]") end
 
 function commands.save_presets(args)

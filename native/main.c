@@ -9,11 +9,15 @@
 #define WIN32_LEAN_AND_MEAN
 #include <winsock2.h>
 #include <windows.h>
+#include <shellapi.h>
+#include <objbase.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #pragma comment(lib, "ws2_32.lib")
+#pragma comment(lib, "shell32.lib")
+#pragma comment(lib, "ole32.lib")
 
 #define PORT 8790
 #define MAX_HEAD 8192
@@ -25,6 +29,7 @@
 static HMODULE module;
 static wchar_t data_dir[MAX_PATH], instance_dir[MAX_PATH];
 static volatile LONG clients;
+static volatile LONGLONG last_ping;
 
 /* Browsers send GETs anywhere without asking, so only commands that change nothing answer to GET. */
 static const char *read_only[] = {"status", "players", "effects", "weapons", "snapshot", "presets"};
@@ -327,6 +332,11 @@ static void serve_request(SOCKET client, char *request)
         { fail(client, "403 Forbidden", "open the panel at http://127.0.0.1:8790"); return; }
 
     if (!strcmp(path, "/")) { serve_panel(client); return; }
+    if (!strcmp(path, "/ping")) {
+        last_ping = GetTickCount64();
+        respond(client, "200 OK", "application/json", "{\"ok\":true}", 11);
+        return;
+    }
     int profile = !strncmp(path, "/profiles/", 10);
     if (!profile && strncmp(path, "/v1/", 4)) { fail(client, "404 Not Found", "use /v1/<command>"); return; }
 
@@ -366,6 +376,30 @@ static DWORD WINAPI serve_client(LPVOID socket)
     return 0;
 }
 
+/* Data/config.json is the one file Briefcase keeps when it updates the mod; "openPanel": false turns this off. */
+static int wants_panel(void)
+{
+    char text[4096] = "";
+    FILE *f = open_data(L"config.json", L"rb");
+    if (f) {
+        text[fread(text, 1, sizeof text - 1, f)] = 0;
+        fclose(f);
+    }
+    const char *key = strstr(text, "\"openPanel\"");
+    return !key || strncmp(key + 11 + strspn(key + 11, " \t\r\n:"), "false", 5);
+}
+
+/* Opens the panel in the default browser when the server starts, unless a panel page already reconnected:
+   an open page pings every 5 s, even in a background tab. */
+static DWORD WINAPI open_panel(LPVOID unused)
+{
+    Sleep(12000);
+    if (GetTickCount64() - last_ping < 12000 || !wants_panel()) return 0;
+    CoInitializeEx(NULL, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+    ShellExecuteW(NULL, L"open", L"http://127.0.0.1:8790/", NULL, NULL, SW_SHOWNORMAL);
+    return 0;
+}
+
 static SOCKET listen_on_port(void)
 {
     SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
@@ -390,6 +424,7 @@ static DWORD WINAPI serve(LPVOID unused)
     SOCKET server;
     while ((server = listen_on_port()) == INVALID_SOCKET) Sleep(5000);
     log_line("panel: listening on http://127.0.0.1:8790");
+    CloseHandle(CreateThread(NULL, 0, open_panel, NULL, 0, NULL));
     for (;;) {
         SOCKET client = accept(server, NULL, NULL);
         if (client == INVALID_SOCKET) continue;

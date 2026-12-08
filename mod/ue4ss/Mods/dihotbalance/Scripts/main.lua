@@ -1175,34 +1175,43 @@ local function tick()
 end
 
 LoopAsync(500, function()
-    ExecuteInGameThread(function()
+    -- UE4SS's ExecuteInGameThread itself sometimes throws ("lua state has no instance"); uncaught,
+    -- that ends this loop for good, and with it every effect, expiry and map change.
+    local queued, err = pcall(ExecuteInGameThread, function()
         local ok, err = pcall(tick)
         if not ok and err ~= last_error then log("tick failed: " .. tostring(err)) end
         last_error = not ok and err or nil
     end)
+    if not queued then log("queueing the tick failed: " .. tostring(err)) end
     return false
 end)
 
 -- Requests written while the mod was not running are stale.
 write(COMMANDS, "")
 write(RESULTS, "")
-local offset = 0
+local offset, read_error = 0, nil
 LoopAsync(100, function()
     local file = io.open(COMMANDS, "rb")
     if not file then return false end
-    local size = file:seek("end")
-    if size < offset then offset = 0 end
-    if size > offset then
-        file:seek("set", offset)
-        local complete = file:read(size - offset):match("^.*\n")
-        if complete then
-            offset = offset + #complete
-            for line in complete:gmatch("[^\r\n]+") do
-                ExecuteInGameThread(function() handle(line) end)
+    -- An error here would end this loop for good, and with it every later command, so it's logged
+    -- and the next pass tries again.
+    local ok, err = pcall(function()
+        local size = file:seek("end")
+        if size < offset then offset = 0 end
+        if size > offset then
+            file:seek("set", offset)
+            local complete = file:read(size - offset):match("^.*\n")
+            if complete then
+                offset = offset + #complete
+                for line in complete:gmatch("[^\r\n]+") do
+                    ExecuteInGameThread(function() handle(line) end)
+                end
             end
         end
-    end
+    end)
     file:close()
+    if not ok and err ~= read_error then log("reading commands failed: " .. tostring(err)) end
+    read_error = not ok and err or nil
     return false
 end)
 

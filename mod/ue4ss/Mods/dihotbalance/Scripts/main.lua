@@ -9,6 +9,26 @@ local balance = require("balance")
 local function log(text) print("[DIHotBalance] " .. text .. "\n") end
 local function fail(message) error(message, 0) end
 
+-- One game-thread job at a time. LoopAsync and ExecuteWithDelay run on the mod's own thread, where
+-- ExecuteInGameThread changes the mod's Lua state; in UE4SS 3.0.1 that corrupts it while one of its
+-- jobs runs on the game thread (it crashed DIRadar three times, 2026-12-07/08). A job that never ran
+-- is given up after 10 s; if it runs after all, it leaves the newer job's turn alone. ExecuteInGameThread
+-- itself sometimes throws ("lua state has no instance"); uncaught, that would end the loop that called
+-- it for good, so it's returned instead.
+local turn
+local function busy() return turn and os.time() - turn.at < 10 end
+local function queue(job)
+    local mine = { at = os.time() }
+    turn = mine
+    local queued, err = pcall(ExecuteInGameThread, function()
+        local ok, err = pcall(job)
+        if turn == mine then turn = nil end
+        if not ok then log("game-thread job failed: " .. tostring(err)) end
+    end)
+    if not queued then turn = nil end
+    return queued, err
+end
+
 local function read(path)
     local file = io.open(path, "rb")
     if not file then return nil end
@@ -59,6 +79,32 @@ end
 
 local function name_of(object) return object:GetFName():ToString() end
 
+-- FindFirstOf and FindAllOf walk every object in the game, 15-40 ms of a 33 ms server frame, so the
+-- calls made every tick go through the game instance (it lives as long as the process) instead.
+local statics = StaticFindObject("/Script/Engine.Default__GameplayStatics")
+local NONE = { IsValid = function() return false end }
+local game_instance
+local function game_state()
+    if not (game_instance and game_instance:IsValid()) then game_instance = FindFirstOf("GameInstance") end
+    return statics:GetGameState(game_instance)
+end
+
+local function match_state()
+    local state = game_state()
+    return state:IsValid() and state:IsA(class("/Script/DeceiveInc.DeceiveIncMatchGameState")) and state or NONE
+end
+
+local function each_spy(fn)
+    local state = game_state()
+    if not state:IsValid() then return end
+    local players = state.PlayerArray
+    for i = 1, players:GetArrayNum() do
+        local player = players[i]
+        local spy = player:IsValid() and player.OwnedSpy
+        if spy and spy:IsValid() then fn(spy) end
+    end
+end
+
 local function player_controlled(actor)
     return actor:IsValid() and actor:IsA(class("/Script/Engine.Pawn")) and actor:IsPlayerControlled()
 end
@@ -75,7 +121,7 @@ end
 -- Live spies, with what a request can target them by.
 local function spies()
     local list = {}
-    each("Spy", function(spy)
+    each_spy(function(spy)
         local state = spy.PlayerState
         list[#list + 1] = {
             object = spy,
@@ -118,12 +164,15 @@ local function swap(pawn, between)
     local loadout = pawn:GetComponentByClass(class("/Script/DeceiveInc.ToolLoadoutComponent"))
     if not loadout:IsValid() or loadout:GetCurrentHandToolSlot() ~= WEAPON_SLOT then return false end
     loadout:SelectHandToolFromSlot(loadout.SelectableSlotGadget1:IsValid() and 1 or 2, true, false)
-    ExecuteWithDelay(400, function()
-        ExecuteInGameThread(function()
+    local function draw_again()
+        if busy() then return ExecuteWithDelay(50, draw_again) end
+        local queued, err = queue(function()
             between()
             if loadout:IsValid() then loadout:SelectHandToolFromSlot(WEAPON_SLOT, true, false) end
         end)
-    end)
+        if not queued then log("queueing a weapon swap failed: " .. tostring(err)) end
+    end
+    ExecuteWithDelay(400, draw_again)
     return true
 end
 
@@ -162,7 +211,7 @@ local loaded = json.decode(read(ACTIVE) or '{"overrides": []}') -- what the game
 -- Spies read their max health on spawn and revive, so living spies get the new pool directly.
 local function apply_health(pool)
     local revive_class = class("/Script/DeceiveInc.ReviveSpyConditionComponent")
-    each("Spy", function(spy)
+    each_spy(function(spy)
         local health = health_of(spy)
         if not health:IsValid() or health.bIsDead then return end
         local revive = spy:GetComponentByClass(revive_class)
@@ -314,8 +363,13 @@ local function enforce(key, spy, stat, get, set)
     originals[key] = { value = own, set = get() }
 end
 
+local TOOL_STATS = { cooldown = true, magazine = true, damage_dealt = true }
 local function enforce_all()
-    local tools = tools_by_owner()
+    -- Finding tools walks every object, so only when a tool stat has an effect or a value to give back.
+    local scan = false
+    for _, effect in ipairs(effects) do scan = scan or effect.kind == "effect" and TOOL_STATS[effect.stat] end
+    for key in pairs(originals) do scan = scan or not key:match(":max_health$") end
+    local tools = scan and tools_by_owner() or {}
     for _, spy in ipairs(spies()) do
         local health = health_of(spy.object)
         if health:IsValid() and not health.bIsDead then
@@ -540,7 +594,6 @@ end
 function actions.hurt(spy, _, args)
     local health = health_of(spy.object)
     if health.bIsDead then return false end
-    local statics = StaticFindObject("/Script/Engine.Default__GameplayStatics")
     statics:ApplyDamage(spy.object, math.min(args.amount, health.Health - 1), nil, nil, nil)
     return { health = health.Health }
 end
@@ -575,7 +628,7 @@ function commands.action(args)
     local action = string_arg(args, "action")
     if action == "add_time" then
         local seconds = math.floor(number_arg(args, "seconds", true))
-        FindFirstOf("DeceiveIncGameStateBase"):AddTimeToPhase(seconds)
+        game_state():AddTimeToPhase(seconds)
         return { seconds = seconds }
     end
     local handler = actions[action] or fail("action must be one of heal, hurt, refill, reset_cooldowns, give, swap, add_time")
@@ -695,8 +748,6 @@ local VAULT_LOCKED, VAULT_UNLOCKED = 3, 4
 local pending_hop -- saved by `hop`, waiting for its destination map to load
 local hop -- the saved match being rebuilt on this map
 
-local function match_state() return FindFirstOf("DeceiveIncMatchGameState") end
-
 local function resources_component(spy)
     return spy.object:GetComponentByClass(class("/Script/DeceiveInc.GameplayResourcesComponent"))
 end
@@ -776,7 +827,7 @@ end
 function commands.snapshot() return snapshot() end
 
 function commands.status()
-    local state, match = FindFirstOf("DeceiveIncGameStateBase"), match_state()
+    local state, match = game_state(), match_state()
     return {
         map = state:IsValid() and map_name(state) or nil,
         ruleset = state:IsValid() and state.CurrentRuleset or nil,
@@ -907,7 +958,7 @@ end
 
 -- Real damage, so players' games see it.
 local function take_down(spy, damage)
-    StaticFindObject("/Script/Engine.Default__GameplayStatics"):ApplyDamage(spy.object, damage, nil, nil, nil)
+    statics:ApplyDamage(spy.object, damage, nil, nil, nil)
 end
 
 local function restore_living()
@@ -1133,12 +1184,12 @@ end
 
 -- Effects end with the match. RegisterLoadMapPreHook never fires on this server, so a new game state
 -- marks the map change; the profile written back is reloaded once the new match exists.
-local game_state, restored = nil, false
+local map_state, restored = nil, false
 local function watch_map()
-    local state = FindFirstOf("DeceiveIncGameStateBase")
+    local state = game_state()
     local address = state:IsValid() and state:GetAddress() or nil
-    if address ~= game_state then
-        game_state = address
+    if address ~= map_state then
+        map_state = address
         effects, originals, modifiers, pending, reload_wanted = {}, {}, {}, {}, false
         if base_text then
             write(ACTIVE, base_text)
@@ -1171,13 +1222,15 @@ local function tick()
     if expired_balance then sync_profile() end
     expire_pending()
     if hop then rebuild_hop() end
-    if #effects > 0 or next(originals) or next(modifiers) then enforce_all() end
+    -- Balance effects live in the profile; only player effects and the writes they left need enforcing.
+    local enforcing = next(originals) or next(modifiers)
+    for _, effect in ipairs(effects) do enforcing = enforcing or effect.kind == "effect" end
+    if enforcing then enforce_all() end
 end
 
 LoopAsync(500, function()
-    -- UE4SS's ExecuteInGameThread itself sometimes throws ("lua state has no instance"); uncaught,
-    -- that ends this loop for good, and with it every effect, expiry and map change.
-    local queued, err = pcall(ExecuteInGameThread, function()
+    if busy() then return false end
+    local queued, err = queue(function()
         local ok, err = pcall(tick)
         if not ok and err ~= last_error then log("tick failed: " .. tostring(err)) end
         last_error = not ok and err or nil
@@ -1191,6 +1244,7 @@ write(COMMANDS, "")
 write(RESULTS, "")
 local offset, read_error = 0, nil
 LoopAsync(100, function()
+    if busy() then return false end
     local file = io.open(COMMANDS, "rb")
     if not file then return false end
     -- An error here would end this loop for good, and with it every later command, so it's logged
@@ -1202,10 +1256,14 @@ LoopAsync(100, function()
             file:seek("set", offset)
             local complete = file:read(size - offset):match("^.*\n")
             if complete then
+                local queued, err = queue(function()
+                    for line in complete:gmatch("[^\r\n]+") do
+                        local ok, err = pcall(handle, line)
+                        if not ok then log("request failed: " .. tostring(err)) end
+                    end
+                end)
+                if not queued then error(err, 0) end
                 offset = offset + #complete
-                for line in complete:gmatch("[^\r\n]+") do
-                    ExecuteInGameThread(function() handle(line) end)
-                end
             end
         end
     end)
